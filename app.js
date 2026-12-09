@@ -11,11 +11,13 @@ const PUNCH_CACHE_STORAGE = 'holaSevillaRecentPunchesV1';
 const FUNCTION_RELEASES = {
   'admin-api': '2026.09.15.3',
   'kiosk-punch': '2026.11.02.1',
-  'gps-punch': '2026.11.02.1',
+  'gps-punch': '2026.12.09.1',
 };
+const MIN_STORE_GPS_RADIUS_M = 20;
+const MAX_STORE_GPS_RADIUS_M = 1000;
 const SCHEDULE_START_MONTH = '2026-09';
 const REQUEST_TIMEOUT_MS = 20_000;
-const BUILD_VERSION = '20261102-actual-clock-in-hours1';
+const BUILD_VERSION = '20261209-editable-store-gps1';
 
 function withTimeout(promise, timeoutMs = REQUEST_TIMEOUT_MS) {
   let timer;
@@ -101,6 +103,10 @@ function toast(message, error = false) {
 
 function errorText(error) {
   const code = String(error?.code || error?.message || error?.error || error || 'UNKNOWN_ERROR');
+  const maximumM = Number(error?.maximumM);
+  if (code === 'OUTSIDE_AUTHORIZED_AREA' && Number.isFinite(maximumM) && maximumM > 0) {
+    return L(`你不在该店铺中心 ${maximumM} 米内，不能打卡`, `Estás fuera del radio de ${maximumM} m de la tienda. No puedes fichar`);
+  }
   const messages = {
     INVALID_LOGIN_CREDENTIALS: L('手机号或密码不正确', 'Teléfono o contraseña incorrectos'),
     INVALID_PHONE: L('手机号格式不正确，请填写完整号码，例如 +34 600 000 000', 'El teléfono no es válido. Usa el formato completo, por ejemplo +34 600 000 000'),
@@ -128,11 +134,12 @@ function errorText(error) {
     INVALID_ABSENCE_TIMES: L('登记缺勤时不应填写打卡时间', 'No introduzcas horas al registrar una ausencia'),
     NO_GPS_PERMISSION: L('当前没有有效的手机GPS打卡授权', 'No tienes autorización GPS vigente'),
     NO_ALLOWED_EVENTS: L('请至少选择一种允许的GPS打卡动作', 'Selecciona al menos un tipo de fichaje GPS'),
-    OUTSIDE_AUTHORIZED_AREA: L('当前位置距离排班店铺超过100米，不能打卡', 'Estás a más de 100 metros de la tienda asignada. No puedes fichar'),
+    OUTSIDE_AUTHORIZED_AREA: L('你不在该店铺设置的范围内，不能打卡', 'Estás fuera del radio configurado para la tienda. No puedes fichar'),
+    INVALID_RADIUS: L('请输入 40 至 2000 米之间的偶数直径', 'Introduce un diámetro par entre 40 y 2000 m'),
     LOCATION_NOT_ACCURATE_ENOUGH: L('定位精度不足，请到开阔位置重试', 'La ubicación no es suficientemente precisa'),
     LOCATION_PERMISSION_DENIED: L('浏览器没有定位权限，请在地址栏允许位置权限', 'El navegador no tiene permiso de ubicación. Actívalo en la barra de direcciones'),
     LOCATION_UNAVAILABLE: L('暂时无法取得准确位置，请打开手机定位后重试', 'No se pudo obtener la ubicación. Activa el GPS e inténtalo de nuevo'),
-    STORE_GPS_NOT_CONFIGURED: L('VIVI尚未配置该店GPS坐标', 'La tienda todavía no tiene coordenadas GPS'),
+    STORE_GPS_NOT_CONFIGURED: L('VIVI尚未为该店配置有效的GPS坐标和范围', 'La tienda no tiene coordenadas y radio GPS válidos'),
     STORE_NOT_FOUND: L('店铺不存在，请刷新后重试', 'La tienda no existe. Actualiza e inténtalo de nuevo'),
     STORE_NOT_ACTIVE: L('该店铺已停用，不能执行此操作', 'La tienda está desactivada'),
     EMPLOYEE_DISABLED: L('账号已停用，请联系VIVI', 'Cuenta desactivada. Contacta con VIVI'),
@@ -145,7 +152,7 @@ function errorText(error) {
     DEVICE_DENIED: L('此电脑凭证不正确，请由VIVI重新绑定', 'La credencial de este ordenador no es válida. VIVI debe vincularlo de nuevo'),
     DEVICE_REQUIRED: L('此电脑尚未绑定店铺', 'Este ordenador todavía no está vinculado'),
     CAMERA_PERMISSION_DENIED: L('必须允许摄像头权限才能完成上下班打卡', 'Debes permitir el acceso a la cámara para fichar la entrada o la salida'),
-    CAMERA_UNAVAILABLE: L('无法使用电脑摄像头，请检查摄像头后重试，或使用本人手机在店铺100米内打卡', 'No se puede usar la cámara. Compruébala o ficha con tu móvil dentro de 100 m'),
+    CAMERA_UNAVAILABLE: L('无法使用电脑摄像头，请检查后重试，或使用本人手机在店铺设置的范围内打卡', 'No se puede usar la cámara. Compruébala o ficha con tu móvil dentro del radio de la tienda'),
     CAMERA_CANCELLED: L('已取消拍照，本次打卡没有提交', 'Foto cancelada. El fichaje no se ha enviado'),
     PHOTO_REQUIRED: L('上下班打卡必须拍摄现场照片', 'La entrada y la salida requieren una foto en el momento'),
     PHOTO_INVALID: L('现场照片无效，请重新拍摄', 'La foto no es válida. Hazla de nuevo'),
@@ -361,7 +368,7 @@ function renderAuth() {
   app.innerHTML = `<main class="auth-shell">
     <section class="auth-story">
       <div class="brand-lockup"><span class="brand-mark">H</span><span><b>HOLA!SEVILLA</b><small>CONTROL HORARIO OFICIAL</small></span></div>
-      <div><p class="eyebrow">NOVAKEEPS S.L.</p><h1>${L('每一次到岗，清楚记录。', 'Cada jornada, claramente registrada.')}</h1><p>${L('四店统一排班、考勤、申请与审计。员工手机可在当天排班店铺100米内定位打卡，跨店等特殊情况由VIVI临时授权。', 'Horarios, fichajes, solicitudes y auditoría para las cuatro tiendas. El móvil permite fichar a menos de 100 m de la tienda asignada; las excepciones requieren autorización de VIVI.')}</p></div>
+      <div><p class="eyebrow">NOVAKEEPS S.L.</p><h1>${L('每一次到岗，清楚记录。', 'Cada jornada, claramente registrada.')}</h1><p>${L('四店统一排班、考勤、申请与审计。员工可在当天排班店铺设置的范围内用手机定位打卡；跨店等特殊情况由VIVI临时授权。', 'Horarios, fichajes, solicitudes y auditoría para las cuatro tiendas. El fichaje móvil usa el radio definido para la tienda asignada; las excepciones requieren autorización de VIVI.')}</p></div>
       <div class="auth-facts"><div><b>4</b><span>${L('家店铺', 'tiendas')}</span></div><div><b>20'</b><span>${L('休息', 'descanso')}</span></div><div><b>7h</b><span>${L('每日班次', 'jornada')}</span></div></div>
     </section>
     <section class="auth-panel">
@@ -387,7 +394,7 @@ function renderLoginForm(role) {
     <label>${L('手机号', 'Teléfono')}<input id="loginPhone" type="tel" placeholder="+34 600 000 000" required autocomplete="username"></label>
     <label>${L('登录密码', 'Contraseña')}<input id="loginPassword" type="password" minlength="8" required autocomplete="current-password"></label>
     <button class="primary-btn" type="submit">${role === 'manager' ? L('进入四店管理后台', 'Entrar al panel de VIVI') : L('登录查看我的信息', 'Entrar a mi cuenta')}</button>
-    <div class="callout"><b>${L('说明', 'Nota')}</b><span>${role === 'manager' ? L('只有VIVI管理员账号可以进入。', 'Solo puede acceder la cuenta administradora de VIVI.') : L('手机可查看排班和申请，也可在当天排班店铺100米内定位打卡。', 'Puedes consultar horarios y solicitudes y fichar con ubicación a menos de 100 m de la tienda asignada.')}</span></div>
+    <div class="callout"><b>${L('说明', 'Nota')}</b><span>${role === 'manager' ? L('只有VIVI管理员账号可以进入。', 'Solo puede acceder la cuenta administradora de VIVI.') : L('手机可查看排班和申请，也可在当天排班店铺设置的范围内定位打卡。', 'Puedes consultar turnos y solicitudes y fichar con ubicación dentro del radio de la tienda asignada.')}</span></div>
   </form>`;
 }
 
@@ -552,7 +559,7 @@ async function functionRequest(name, body, { authenticated = false, timeoutMs = 
     catch { throw new Error('INVALID_SERVER_RESPONSE'); }
     if (!response.ok || result?.error) {
       const error = new Error(result?.error || `HTTP_${response.status}`);
-      Object.assign(error,{status:response.status,code:result?.code,detail:result?.detail,recordCounts:result?.recordCounts});throw error;
+      Object.assign(error,{status:response.status,code:result?.code,detail:result?.detail,recordCounts:result?.recordCounts,maximumM:result?.maximumM});throw error;
     }
     return result;
   } catch(original) {
@@ -772,7 +779,7 @@ async function loadEmployeeData() {
   const dayEnd = madridLocalToIso(addDays(today, 1), '00:00');
   const [stores, schedules, attendance, requests, permissions, todayEvents] = await Promise.all([
     client.from('stores').select('*').eq('active', true).order('name'),
-    client.from('schedules').select('*, stores(name,address)').eq('employee_id', state.profile.user_id).gte('work_date', monthStart).lte('work_date', scheduleEnd).order('work_date'),
+    client.from('schedules').select('*, stores(name,address,radius_m)').eq('employee_id', state.profile.user_id).gte('work_date', monthStart).lte('work_date', scheduleEnd).order('work_date'),
     client.from('attendance_daily').select('*').eq('employee_id', state.profile.user_id).gte('work_date', monthStart).lte('work_date', today).order('work_date', { ascending: false }),
     client.from('requests').select('*').eq('employee_id', state.profile.user_id).order('created_at', { ascending: false }).limit(50),
     client.from('gps_permissions').select('*, stores(name,address,latitude,longitude,radius_m)').eq('employee_id', state.profile.user_id).eq('active', true).lte('valid_from', now).gte('valid_until', now).order('valid_until'),
@@ -905,15 +912,33 @@ function renderPortalView() {
   return ({ home: renderEmployeeHome, records: renderRecords, requests: renderEmployeeRequests, profile: renderProfile })[state.view]?.() || '';
 }
 
+function storeGpsRadius(store, maxDistanceM) {
+  const radiusM = Number(store?.radius_m);
+  if (!Number.isInteger(radiusM) || radiusM < MIN_STORE_GPS_RADIUS_M || radiusM > MAX_STORE_GPS_RADIUS_M) return null;
+  const limitM = Number(maxDistanceM);
+  return Number.isInteger(limitM) && limitM > 0 ? Math.min(radiusM, limitM) : radiusM;
+}
+
+function gpsRadiusFromDiameter(diameterM) {
+  const radiusM = diameterM / 2;
+  if (!Number.isInteger(radiusM) || radiusM < MIN_STORE_GPS_RADIUS_M || radiusM > MAX_STORE_GPS_RADIUS_M) throw new Error('INVALID_RADIUS');
+  return radiusM;
+}
+
+function gpsRadiusText(radiusM) {
+  return radiusM === null ? L('按店铺设置的范围', 'Según el radio de la tienda') : L(`距店铺中心 ${radiusM} 米内`, `Dentro de ${radiusM} m del centro de la tienda`);
+}
+
 function renderEmployeeHome() {
   const today = madridDate();
   const schedule = state.data.schedules.find((item) => item.employee_id === state.profile.user_id && item.work_date === today);
   const record = state.data.attendance.find((item) => item.employee_id === state.profile.user_id && item.work_date === today);
   const permissions = state.data.permissions || [];
   const annualLeave = scheduleKind(schedule) === 'annual_leave';
+  const radiusM = schedule && !schedule.is_day_off ? storeGpsRadius(schedule.stores) : null;
   const status = record?.clock_out ? L('今日已完成', 'Jornada completada') : record?.clock_in ? L('工作进行中', 'Jornada en curso') : annualLeave ? L('今天年假', 'Vacaciones') : schedule?.is_day_off ? L('今天休息', 'Día libre') : L('等待到店', 'Pendiente de entrada');
   return `<div class="page-grid">
-    <article class="card hero-card"><div><p class="eyebrow">${dateText(today)}</p><h2>${escapeHTML(state.profile.full_name)}，${status}</h2><p>${schedule ? (annualLeave ? L('排班：年假', 'Horario: vacaciones') : schedule.is_day_off ? L('排班：休息', 'Horario: descanso') : `${escapeHTML(schedule.stores?.name || '')} · ${timeText(schedule.starts_at)}—${timeText(schedule.ends_at)}`) : L('VIVI尚未发布今天的排班', 'VIVI todavía no ha publicado el horario de hoy')}</p></div><div class="hero-meta"><span>${L('手机定位：店铺100米内打卡', 'Móvil: fichaje dentro de 100 m')}</span><span>${L('店铺电脑：PIN打卡', 'Ordenador: fichaje con PIN')}</span></div></article>
+    <article class="card hero-card"><div><p class="eyebrow">${dateText(today)}</p><h2>${escapeHTML(state.profile.full_name)}，${status}</h2><p>${schedule ? (annualLeave ? L('排班：年假', 'Horario: vacaciones') : schedule.is_day_off ? L('排班：休息', 'Horario: descanso') : `${escapeHTML(schedule.stores?.name || '')} · ${timeText(schedule.starts_at)}—${timeText(schedule.ends_at)}`) : L('VIVI尚未发布今天的排班', 'VIVI todavía no ha publicado el horario de hoy')}</p></div><div class="hero-meta"><span>${L('手机定位', 'Móvil')} · ${gpsRadiusText(radiusM)}</span><span>${L('店铺电脑：PIN打卡', 'Ordenador: fichaje con PIN')}</span></div></article>
     <article class="card summary-card"><div class="metric"><span>${L('上班', 'Entrada')}</span><b>${timeText(record?.clock_in)}</b></div><div class="metric"><span>${L('休息', 'Pausa')}</span><b>${timeText(record?.break_start)}–${timeText(record?.break_end)}</b></div><div class="metric"><span>${L('下班', 'Salida')}</span><b>${timeText(record?.clock_out)}</b></div></article>
   </div>
   ${renderScheduledMobilePunch(schedule, record)}
@@ -923,6 +948,7 @@ function renderEmployeeHome() {
 
 function renderScheduledMobilePunch(schedule, record) {
   const nextActions = nextActionsFromRecord(record);
+  const radiusM = schedule && !schedule.is_day_off ? storeGpsRadius(schedule.stores) : null;
   let content;
   if (!schedule) {
     content = `<div class="callout warning"><b>${L('不能打卡', 'No disponible')}</b><span>${L('今天没有已发布的排班，请联系VIVI。', 'No hay horario publicado para hoy. Contacta con VIVI.')}</span></div>`;
@@ -935,14 +961,15 @@ function renderScheduledMobilePunch(schedule, record) {
   } else {
     content = `<div class="button-row">${nextActions.map((event) => `<button class="${event === 'clock_out' ? 'secondary-btn' : 'primary-btn'}" data-gps-punch="${event}" type="button">${eventLabel(event)}</button>`).join('')}</div>`;
   }
-  return `<article class="card"><p class="eyebrow">MOBILE GPS PUNCH</p><h2>${L('店铺100米内手机打卡', 'Fichaje móvil dentro de 100 m')}</h2><p>${schedule && !schedule.is_day_off ? `${escapeHTML(schedule.stores?.name || '')}<br>${escapeHTML(schedule.stores?.address || '')}` : L('手机打卡必须对应当天已发布的排班。', 'El fichaje móvil debe corresponder al horario publicado de hoy.')}</p>${content}<div class="callout"><b>GPS · 100m</b><span>${L('点击打卡时只读取一次位置。必须允许精确定位；系统不会持续追踪。', 'La ubicación se obtiene una sola vez al fichar. Debes permitir ubicación precisa; no hay seguimiento continuo.')}</span></div></article>`;
+  return `<article class="card"><p class="eyebrow">MOBILE GPS PUNCH</p><h2>${L('手机定位打卡', 'Fichaje móvil con GPS')}</h2><p>${schedule && !schedule.is_day_off ? `${escapeHTML(schedule.stores?.name || '')}<br>${escapeHTML(schedule.stores?.address || '')}` : L('手机打卡必须对应当天已发布的排班。', 'El fichaje móvil debe corresponder al horario publicado de hoy.')}</p>${content}<div class="callout"><b>GPS</b><span>${gpsRadiusText(radiusM)} · ${L('点击打卡时只读取一次位置。必须允许精确定位；系统不会持续追踪。', 'La ubicación se obtiene una sola vez al fichar. Debes permitir ubicación precisa; no hay seguimiento continuo.')}</span></div></article>`;
 }
 
 function renderGpsCard(permission, record) {
   const used = permission.used_events || [];
   const nextActions = nextActionsFromRecord(record);
   const allowed = (permission.allowed_events || []).filter((event) => !used.includes(event) && nextActions.includes(event));
-  return `<article class="card"><p class="eyebrow">TEMPORARY GPS AUTHORIZATION</p><h2>${L('特殊情况手机GPS打卡已授权', 'Fichaje GPS autorizado temporalmente')}</h2><p>${escapeHTML(permission.stores?.name || '')}<br>${madridDisplay(new Date(permission.valid_from), true)} → ${madridDisplay(new Date(permission.valid_until), true)}<br>${escapeHTML(permission.reason)}</p><div class="button-row">${allowed.map((event) => `<button class="primary-btn" data-gps-punch="${event}" data-gps-permission="${permission.id}" type="button">${eventLabel(event)}</button>`).join('') || `<span class="status ok">${nextActions.length ? L('当前没有符合顺序的可用动作', 'No hay una acción disponible en este momento') : L('今天已经完成打卡', 'La jornada de hoy ya está completa')}</span>`}</div><div class="callout"><b>GPS · 100m</b><span>${L('临时跨店打卡也必须在授权店铺100米内。', 'El fichaje excepcional también debe realizarse a menos de 100 m de la tienda autorizada.')}</span></div></article>`;
+  const radiusM = storeGpsRadius(permission.stores, permission.max_distance_m);
+  return `<article class="card"><p class="eyebrow">TEMPORARY GPS AUTHORIZATION</p><h2>${L('特殊情况手机GPS打卡已授权', 'Fichaje GPS autorizado temporalmente')}</h2><p>${escapeHTML(permission.stores?.name || '')}<br>${madridDisplay(new Date(permission.valid_from), true)} → ${madridDisplay(new Date(permission.valid_until), true)}<br>${escapeHTML(permission.reason)}</p><div class="button-row">${allowed.map((event) => `<button class="primary-btn" data-gps-punch="${event}" data-gps-permission="${permission.id}" type="button">${eventLabel(event)}</button>`).join('') || `<span class="status ok">${nextActions.length ? L('当前没有符合顺序的可用动作', 'No hay una acción disponible en este momento') : L('今天已经完成打卡', 'La jornada de hoy ya está completa')}</span>`}</div><div class="callout"><b>GPS</b><span>${L('临时跨店打卡使用授权店铺的范围。', 'El fichaje excepcional utiliza el radio de la tienda autorizada.')} ${gpsRadiusText(radiusM)}</span></div></article>`;
 }
 
 function scheduleKind(item) {
@@ -1174,7 +1201,7 @@ function renderManagerHome() {
   const active = state.data.employees.filter((item) => item.active);
   const punched = new Set(todayAttendanceRows(state.data.events).filter((row) => row.events.clock_in).map((row) => row.employeeId));
   const pending = state.data.requests.filter((item) => item.status === 'pending');
-  const unconfigured = state.data.stores.filter((store) => store.latitude === null || store.longitude === null);
+  const unconfigured = state.data.stores.filter((store) => store.latitude === null || store.longitude === null || storeGpsRadius(store) === null);
   const unhealthy = (state.health || []).filter((item) => !item.ok);
   return `${unhealthy.length ? `<div class="callout warning"><b>${L('系统版本未同步', 'Versión sin sincronizar')}</b><span>${L('以下后台需要重新部署：', 'Hay que volver a desplegar:')} ${unhealthy.map((item) => escapeHTML(item.name)).join('、')}</span></div>` : `<div class="callout"><b>${L('系统正常', 'Sistema correcto')}</b><span>${L('网页、数据库与三套后台服务连接正常。', 'La web, la base de datos y los tres servicios están conectados.')}</span></div>`}
   <div class="stat-grid"><article class="stat-card"><small>${L('在职员工', 'Empleados activos')}</small><b>${active.length}</b></article><article class="stat-card"><small>${L('今日已上班打卡', 'Entradas hoy')}</small><b>${punched.size}</b></article><article class="stat-card"><small>${L('待审批', 'Pendientes')}</small><b>${pending.length}</b></article><article class="stat-card"><small>${L('GPS未配置店铺', 'Tiendas sin GPS')}</small><b>${unconfigured.length}</b></article></div>
@@ -1492,7 +1519,29 @@ function gpsPermissionTable() {
 }
 
 function renderStores() {
-  return `<div class="page-grid">${state.data.stores.map((store) => `<article class="card" style="grid-column:span 6"><p class="eyebrow">${escapeHTML(store.code)}</p><h2>${escapeHTML(store.name)}</h2><form class="stack-form store-form" data-store-id="${store.id}"><label>${L('准确地址', 'Dirección exacta')}<input name="address" value="${escapeHTML(store.address || '')}" required></label><div class="form-row"><label>Latitude<input name="latitude" type="number" step="any" value="${store.latitude ?? ''}" required></label><label>Longitude<input name="longitude" type="number" step="any" value="${store.longitude ?? ''}" required></label></div><label>${L('手机打卡范围（固定100米）', 'Radio de fichaje móvil (100 m fijo)')}<input name="radius" type="number" min="100" max="100" value="100" readonly required></label><button class="primary-btn" type="submit">${L('保存店铺GPS', 'Guardar GPS')}</button></form></article>`).join('')}</div><article class="card"><p class="eyebrow">KIOSK DEVICES</p><h2>${L('已绑定店铺电脑', 'Ordenadores vinculados')}</h2>${deviceTable()}</article>`;
+  const forms = state.data.stores.map((store) => {
+    const radiusM = storeGpsRadius(store);
+    return `<article class="card" style="grid-column:span 6">
+      <p class="eyebrow">${escapeHTML(store.code)}</p><h2>${escapeHTML(store.name)}</h2>
+      <form class="stack-form store-form" data-store-id="${escapeHTML(store.id)}">
+        <label>${L('准确地址', 'Dirección exacta')}<input name="address" value="${escapeHTML(store.address || '')}" required></label>
+        <div class="form-row">
+          <label>${L('纬度', 'Latitud')}<input name="latitude" type="number" min="-90" max="90" step="any" value="${escapeHTML(store.latitude)}" required></label>
+          <label>${L('经度', 'Longitud')}<input name="longitude" type="number" min="-180" max="180" step="any" value="${escapeHTML(store.longitude)}" required></label>
+        </div>
+        <label>${L('手机打卡直径（米）', 'Diámetro de fichaje móvil (m)')}
+          <input name="diameter" type="number" inputmode="numeric" min="${MIN_STORE_GPS_RADIUS_M * 2}" max="${MAX_STORE_GPS_RADIUS_M * 2}" step="2" value="${radiusM === null ? '' : radiusM * 2}" aria-describedby="gps-range-${escapeHTML(store.id)}" required>
+        </label>
+        <small class="muted" id="gps-range-${escapeHTML(store.id)}" data-gps-radius-preview aria-live="polite">${gpsRadiusPreview(radiusM)}</small>
+        <button class="primary-btn" type="submit">${L('保存店铺GPS', 'Guardar GPS')}</button>
+      </form>
+    </article>`;
+  }).join('');
+  return `<div class="page-grid">${forms}</div><article class="card"><p class="eyebrow">KIOSK DEVICES</p><h2>${L('已绑定店铺电脑', 'Ordenadores vinculados')}</h2>${deviceTable()}</article>`;
+}
+
+function gpsRadiusPreview(radiusM) {
+  return radiusM === null ? errorText('INVALID_RADIUS') : L(`可打卡距离：距店铺中心 ${radiusM} 米（直径的一半）。`, `Distancia permitida: ${radiusM} m desde el centro de la tienda (la mitad del diámetro).`);
 }
 
 function deviceTable() {
@@ -1719,7 +1768,12 @@ function bindPortal() {
   $$('[data-review]').forEach((button) => button.addEventListener('click', () => reviewRequest(button)));
   $('#gpsForm')?.addEventListener('submit', grantGps);
   $$('[data-revoke-gps]').forEach((button) => button.addEventListener('click', () => revokeGps(button)));
-  $$('.store-form').forEach((form) => form.addEventListener('submit', saveStore));
+  $$('.store-form').forEach((form) => {
+    form.addEventListener('submit', saveStore);
+    form.elements.diameter.addEventListener('input', ({ currentTarget }) => {
+      $('[data-gps-radius-preview]', form).textContent = gpsRadiusPreview(currentTarget.validity.valid ? currentTarget.valueAsNumber / 2 : null);
+    });
+  });
   $$('[data-toggle-kiosk]').forEach((button) => button.addEventListener('click', () => toggleKiosk(button)));
   $$('[data-view-photo]').forEach((button) => button.addEventListener('click', () => viewAttendancePhoto(button)));
   $('#exportCsv')?.addEventListener('click', exportCsv);
@@ -1832,7 +1886,7 @@ async function gpsPunch(eventType, permissionId = null) {
   $$('[data-gps-punch]').forEach((button) => { button.disabled = true; });
   const currentRecord = (state.data.attendance || []).find((item) => item.employee_id === state.profile.user_id && item.work_date === madridDate());
   const previousValue = currentRecord?.[eventType] || null;
-  toast(L('正在确认你位于店铺100米内…', 'Comprobando que estás a menos de 100 m…'));
+  toast(L('正在检查你是否位于打卡范围内…', 'Comprobando si estás dentro del radio de fichaje…'));
   try {
     const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, {
       enableHighAccuracy: true, timeout: 15_000, maximumAge: 0,
@@ -2080,7 +2134,8 @@ async function saveStore(event) {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await adminAction({ action: 'update_store', storeId: form.dataset.storeId, address: form.elements.address.value, latitude: Number(form.elements.latitude.value), longitude: Number(form.elements.longitude.value), radiusM: Number(form.elements.radius.value) });
+    const radiusM = gpsRadiusFromDiameter(form.elements.diameter.valueAsNumber);
+    await adminAction({ action: 'update_store', storeId: form.dataset.storeId, address: form.elements.address.value, latitude: form.elements.latitude.valueAsNumber, longitude: form.elements.longitude.valueAsNumber, radiusM });
     await finishMutation(L('店铺GPS已保存', 'GPS de tienda guardado'));
   } catch (error) { toast(errorText(error), true); }
   finally { button.disabled = false; }
