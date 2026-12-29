@@ -16,8 +16,15 @@ const FUNCTION_RELEASES = {
 const MIN_STORE_GPS_RADIUS_M = 20;
 const MAX_STORE_GPS_RADIUS_M = 1000;
 const SCHEDULE_START_MONTH = '2026-09';
+const WEEKLY_SHIFT_PRESETS = [
+  ['09:45', '16:45'],
+  ['10:00', '17:00'],
+  ['11:00', '18:00'],
+  ['13:00', '20:00'],
+  ['15:30', '22:30'],
+];
 const REQUEST_TIMEOUT_MS = 20_000;
-const BUILD_VERSION = '20261209-editable-store-gps1';
+const BUILD_VERSION = '20261229-weekly-shift-presets1';
 
 function withTimeout(promise, timeoutMs = REQUEST_TIMEOUT_MS) {
   let timer;
@@ -1465,14 +1472,28 @@ function weeklyTemplateFor(employee) {
   });
 }
 
+function weeklyShiftPresetValue(start, end) {
+  return WEEKLY_SHIFT_PRESETS.some(([from, to]) => from === start && to === end) ? `${start}-${end}` : '';
+}
+
+function renderWeeklyShiftOptions(start, end) {
+  const selected = weeklyShiftPresetValue(start, end);
+  return `<option value=""${selected ? '' : ' selected'}>${L('自定义时间', 'Horario personalizado')}</option>`
+    + WEEKLY_SHIFT_PRESETS.map(([from, to]) => {
+      const value = `${from}-${to}`;
+      return `<option value="${value}"${value === selected ? ' selected' : ''}>${from}–${to}</option>`;
+    }).join('');
+}
+
 function renderWeeklyRows(employee) {
   if (!employee) return '';
-  return weeklyTemplateFor(employee).map((item) => `<div class="weekly-row" data-weekday="${item.weekday}">
-    <b class="weekly-day-name">${escapeHTML(item.name)}</b>
+  return weeklyTemplateFor(employee).map((item) => `<div class="weekly-row" data-weekday="${item.weekday}" role="group" aria-labelledby="weekly-day-${item.weekday}">
+    <b class="weekly-day-name" id="weekly-day-${item.weekday}">${escapeHTML(item.name)}</b>
     <label class="inline-check"><input data-weekly-off type="checkbox" ${item.dayOff ? 'checked' : ''}> <span>${L('休息', 'Libre')}</span></label>
     <label class="weekly-store"><span>${L('店铺', 'Tienda')}</span><select data-weekly-store>${storeOptions(item.storeId)}</select></label>
-    <label><span>${L('开始', 'Inicio')}</span><input data-weekly-start type="time" value="${item.start}" ${item.dayOff ? 'disabled' : ''} required></label>
-    <label><span>${L('结束', 'Fin')}</span><input data-weekly-end type="time" value="${item.end}" ${item.dayOff ? 'disabled' : ''} required></label>
+    <label class="weekly-preset"><span>${L('快捷班次', 'Turno predefinido')}</span><select data-weekly-preset ${item.dayOff ? 'disabled' : ''}>${renderWeeklyShiftOptions(item.start, item.end)}</select></label>
+    <label class="weekly-start"><span>${L('开始', 'Inicio')}</span><input data-weekly-start type="time" value="${item.start}" ${item.dayOff ? 'disabled' : ''} required></label>
+    <label class="weekly-end"><span>${L('结束', 'Fin')}</span><input data-weekly-end type="time" value="${item.end}" ${item.dayOff ? 'disabled' : ''} required></label>
   </div>`).join('');
 }
 
@@ -1495,7 +1516,15 @@ function renderSchedule() {
   return `<article class="card"><div class="section-head"><div><h2>${L('整月排班','Horario mensual')}</h2><p>${L('点击日期即可临时换班、换店或安排休息。','Pulsa una fecha para cambiar el turno, la tienda o el descanso.')}</p></div><span class="status">${state.data.annualLeaveReady ? L(`年假 ${used}/30 天`,`Vacaciones ${used}/30 días`) : L('年假待核对','Vacaciones pendientes')}</span></div>
     <div class="form-row"><label>${L('员工','Empleado')}<select id="weeklyEmployee">${employeeOptions(true,employee.user_id)}</select></label><label>${L('月份','Mes')}<input id="weeklyMonth" type="month" min="${SCHEDULE_START_MONTH}" value="${month}"></label></div>
     <div class="month-calendar"><div class="calendar-weekdays">${weekdayNames().map(x=>`<b>${x}</b>`).join('')}</div><div class="calendar-grid">${blanks}${cells}</div></div></article>
-    <details class="card compact-details"><summary>${L('按周模板生成整月','Generar el mes con una plantilla semanal')}</summary><form id="weeklyScheduleForm" class="stack-form"><p>${L('仅在建立或重新安排整月时使用；会覆盖工作与休息排班，已登记年假保留。','Úsalo para crear o reorganizar el mes. Sustituye trabajo y descanso; conserva las vacaciones.')}</p><div id="weeklyRows" class="weekly-schedule">${renderWeeklyRows(employee)}</div><label>${L('备注（可选）','Nota opcional')}<input id="weeklyNotes" maxlength="500"></label><button class="primary-btn" type="submit">${L('生成整月排班','Generar horario mensual')}</button></form></details>`;
+    <details class="card compact-details"><summary>${L('按周模板生成整月','Generar el mes con una plantilla semanal')}</summary>
+      <form id="weeklyScheduleForm" class="stack-form">
+        <p>${L('每天可选择快捷班次，也可直接修改开始和结束时间。','Cada día puedes elegir un turno predefinido o editar las horas de inicio y fin.')}</p>
+        <div id="weeklyRows" class="weekly-schedule">${renderWeeklyRows(employee)}</div>
+        <label>${L('备注（可选）','Nota opcional')}<input id="weeklyNotes" maxlength="500"></label>
+        <p class="muted">${L('生成后会覆盖所选员工当月的工作与休息排班，已登记的年假保留。','Al generar el mes se sustituyen los turnos y descansos del empleado seleccionado, pero se conservan las vacaciones registradas.')}</p>
+        <button class="primary-btn" type="submit">${L('生成整月排班','Generar horario mensual')}</button>
+      </form>
+    </details>`;
 }
 
 function renderManagerRequests() {
@@ -1984,10 +2013,21 @@ async function resetEmployeeCredential(button) {
 function bindWeeklyRows() {
   $$('.weekly-row').forEach((row) => {
     const checkbox = $('[data-weekly-off]', row);
-    checkbox?.addEventListener('change', () => {
-      $('[data-weekly-start]', row).disabled = checkbox.checked;
-      $('[data-weekly-end]', row).disabled = checkbox.checked;
+    const preset = $('[data-weekly-preset]', row);
+    const start = $('[data-weekly-start]', row);
+    const end = $('[data-weekly-end]', row);
+    checkbox.addEventListener('change', () => {
+      preset.disabled = start.disabled = end.disabled = checkbox.checked;
     });
+    preset.addEventListener('change', () => {
+      const selected = WEEKLY_SHIFT_PRESETS.find(([from, to]) => `${from}-${to}` === preset.value);
+      if (selected) [start.value, end.value] = selected;
+    });
+    const syncPreset = () => { preset.value = weeklyShiftPresetValue(start.value, end.value); };
+    for (const time of [start, end]) {
+      time.addEventListener('input', syncPreset);
+      time.addEventListener('change', syncPreset);
+    }
   });
 }
 

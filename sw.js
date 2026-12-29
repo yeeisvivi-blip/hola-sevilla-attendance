@@ -1,6 +1,6 @@
-const CACHE_NAME = 'hola-sevilla-production-editable-store-gps-v1';
+const CACHE_NAME = 'hola-sevilla-production-weekly-shift-presets-v1';
 const BASE = new URL('./', self.location.href);
-const SHELL = ['', 'index.html', 'styles.css?v=20261209-editable-store-gps1', 'app.js?v=20261209-editable-store-gps1', 'config.js?v=20261209-editable-store-gps1', 'manifest.webmanifest', 'icon.svg']
+const SHELL = ['', 'index.html', 'styles.css?v=20261229-weekly-shift-presets1', 'app.js?v=20261229-weekly-shift-presets1', 'config.js?v=20261229-weekly-shift-presets1', 'manifest.webmanifest', 'icon.svg']
   .map((path) => new URL(path, BASE).href);
 
 self.addEventListener('install', (event) => {

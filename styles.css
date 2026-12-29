@@ -135,11 +135,16 @@ tr:last-child td { border-bottom: 0; }
 .split { display: grid; grid-template-columns: minmax(280px, .72fr) minmax(0, 1.28fr); gap: 18px; align-items: start; }
 .sticky-card { position: sticky; top: 105px; }
 .weekly-schedule { display: grid; gap: 9px; }
-.weekly-row { display: grid; grid-template-columns: 76px 80px minmax(180px, 1fr) 110px 110px; gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: #fafbf8; }
-.weekly-row label { gap: 5px; }
-.weekly-row label > span { color: var(--muted); font-size: 11px; }
-.weekly-row input, .weekly-row select { min-height: 42px; }
-.weekly-day-name { align-self: center; color: var(--green); }
+.weekly-row { display: grid; grid-template-columns: minmax(72px, auto) minmax(76px, auto) minmax(130px, 1fr) minmax(158px, .85fr) minmax(110px, .55fr) minmax(110px, .55fr); grid-template-areas: "day off store preset start end"; gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: #fafbf8; }
+.weekly-row label { min-width: 0; gap: 5px; }
+.weekly-row label > span { color: var(--muted); font-size: 12px; }
+.weekly-row input[type="time"], .weekly-row select { min-width: 0; min-height: 42px; padding-inline: 9px; }
+.weekly-day-name { grid-area: day; align-self: center; color: var(--green); }
+.weekly-row .inline-check { grid-area: off; }
+.weekly-store { grid-area: store; }
+.weekly-preset { grid-area: preset; }
+.weekly-start { grid-area: start; }
+.weekly-end { grid-area: end; }
 .annual-leave-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 20px; }
 .annual-leave-summary span { padding: 14px 16px; border: 1px solid #d9def5; border-radius: 14px; background: #f2f4ff; }
 .annual-leave-summary small, .annual-leave-summary b { display: block; }
@@ -232,6 +237,10 @@ tr:last-child td { border-bottom: 0; }
 .report-signatures small { grid-column: 1 / -1; color: #555; }
 .monthly-report-sheet footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid #bbb; color: #555; font-size: 7px; }
 
+@media (max-width: 1160px) {
+  .weekly-row { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-areas: "day off store store" "preset preset start end"; }
+}
+
 @media (max-width: 980px) {
   .auth-shell { grid-template-columns: 1fr; padding: 0; }
   .auth-story { min-height: 350px; border-radius: 0 0 28px 28px; padding: 35px; }
@@ -248,7 +257,6 @@ tr:last-child td { border-bottom: 0; }
   .mobile-nav button.active { color: var(--green); }
   .split { grid-template-columns: 1fr; }
   .sticky-card { position: static; }
-  .weekly-row { grid-template-columns: 70px 75px minmax(160px, 1fr) 100px 100px; }
 }
 
 @media (max-width: 620px) {
@@ -269,8 +277,7 @@ tr:last-child td { border-bottom: 0; }
   .kiosk-card { padding: 24px 18px; border-radius: 22px; }
   .setup-page { padding: 16px; }
   .setup-card { padding: 24px; }
-  .weekly-row { grid-template-columns: 1fr 1fr; align-items: end; }
-  .weekly-store { grid-column: 1 / -1; }
+  .weekly-row { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "day off" "store store" "preset preset" "start end"; }
   .annual-leave-summary { grid-template-columns: 1fr; }
   .report-controls { grid-template-columns: 1fr; }
   .print-area { padding: 8px; }
