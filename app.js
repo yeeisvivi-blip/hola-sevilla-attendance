@@ -24,7 +24,7 @@ const WEEKLY_SHIFT_PRESETS = [
   ['15:30', '22:30'],
 ];
 const REQUEST_TIMEOUT_MS = 20_000;
-const BUILD_VERSION = '20261229-weekly-shift-presets1';
+const BUILD_VERSION = '20261230-manual-calendar1';
 
 function withTimeout(promise, timeoutMs = REQUEST_TIMEOUT_MS) {
   let timer;
@@ -58,6 +58,8 @@ const state = {
   busy: false,
   scheduleMonth: null,
   scheduleEmployeeId: null,
+  attendanceMonth: null,
+  employeeAttendanceMonth: null,
 };
 
 let kioskResetTimer;
@@ -128,9 +130,11 @@ function errorText(error) {
     INVALID_EVENT_SEQUENCE: L('打卡顺序不正确，请刷新后重试', 'Secuencia de fichaje incorrecta'),
     INVALID_INPUT: L('填写的信息不完整或格式不正确', 'Faltan datos o el formato no es válido'),
     INVALID_TIME_RANGE: L('结束时间必须晚于开始时间', 'La hora final debe ser posterior a la inicial'),
-    INVALID_WORKDATE: L('日期格式不正确，请重新选择日期', 'La fecha no es válida. Selecciónala de nuevo'),
+    INVALID_WORKDATE: L('请输入有效日期，例如 2027-01-05', 'Escribe una fecha válida, por ejemplo 2027-01-05'),
+    INVALID_TIME: L('请输入有效的24小时制时间，例如 09:45', 'Escribe una hora válida en formato de 24 horas, por ejemplo 09:45'),
+    INVALID_LOCAL_TIME: L('这个时间因夏令时切换在塞维利亚不存在，请输入其他时间', 'Esa hora no existe en Sevilla por el cambio horario. Indica otra hora'),
     INVALID_SCHEDULE_TIME: L('排班结束时间必须晚于开始时间', 'El fin del turno debe ser posterior al inicio'),
-    INVALID_MONTH: L('请选择有效的排班月份', 'Selecciona un mes válido'),
+    INVALID_MONTH: L('请输入有效的年份和月份（1–12）', 'Escribe un año y un mes válidos (1–12)'),
     INVALID_WEEK_PATTERN: L('请检查一周模板，每个工作日都要填写正确的店铺和时间', 'Revisa la plantilla semanal: cada día laborable necesita tienda y horario válidos'),
     INVALID_SCHEDULE_KIND: L('请选择工作、休息或年假', 'Selecciona trabajo, descanso o vacaciones'),
     ANNUAL_LEAVE_LIMIT_REACHED: L('该员工本年度已达到30天年假上限', 'Este empleado ya ha alcanzado el límite anual de 30 días de vacaciones'),
@@ -322,14 +326,167 @@ function monthLastDate(monthString) {
 function monthDates(monthString) {
   const lastDate = monthLastDate(monthString);
   if (!lastDate) return [];
-  const dates = [];
-  for (let date = `${monthString}-01`; date <= lastDate; date = addDays(date, 1)) dates.push(date);
-  return dates;
+  return Array.from({ length: Number(lastDate.slice(-2)) }, (_, index) => monthString + '-' + String(index + 1).padStart(2, '0'));
 }
 
 function currentScheduleMonth() {
-  const current = madridDate().slice(0, 7);
-  return state.scheduleMonth || (current < SCHEDULE_START_MONTH ? SCHEDULE_START_MONTH : current);
+  return currentCalendarMonth('scheduleMonth');
+}
+
+function currentCalendarMonth(key) {
+  return state[key] || madridDate().slice(0, 7);
+}
+
+function inputText(value) {
+  return String(value ?? '').normalize('NFKC').trim();
+}
+
+function normalizeManualDate(value) {
+  const text = inputText(value);
+  if (!text) return '';
+  const yearFirst = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/) || text.match(/^(\d{4})(\d{2})(\d{2})$/);
+  const dayFirst = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (!yearFirst && !dayFirst) return null;
+  const [year, month, day] = yearFirst ? yearFirst.slice(1) : [dayFirst[3], dayFirst[2], dayFirst[1]];
+  if (Number(year) < 1000) return null;
+  const date = [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-');
+  const parsed = new Date(date + 'T00:00:00Z');
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+
+function normalizeManualTime(value) {
+  const text = inputText(value);
+  if (!text) return '';
+  const parts = text.match(/^(\d{1,2}):?(\d{2})$/);
+  if (!parts || Number(parts[1]) > 23 || Number(parts[2]) > 59) return null;
+  return parts[1].padStart(2, '0') + ':' + parts[2];
+}
+
+function manualField(kind, { id, value = '', required = false, disabled = false, extra = '' } = {}) {
+  const sample = kind === 'date' ? '2027-01-05' : '09:45';
+  const hint = kind === 'date'
+    ? L('例如 20270105、2027-01-05 或 05/01/2027', 'Por ejemplo, 20270105, 2027-01-05 o 05/01/2027')
+    : L('例如 0945 或 09:45（24小时制）', 'Por ejemplo, 0945 o 09:45 (formato de 24 horas)');
+  return `<input ${id ? `id="${escapeHTML(id)}" ` : ''}type="text" inputmode="numeric" autocomplete="off" data-manual="${kind}" placeholder="${sample}" title="${escapeHTML(hint)}" value="${escapeHTML(value)}" ${extra}${required ? ' required' : ''}${disabled ? ' disabled' : ''}>`;
+}
+
+function normalizedFieldValue(field) {
+  return field.dataset.manual === 'date' ? normalizeManualDate(field.value) : normalizeManualTime(field.value);
+}
+
+function readManualField(field, { min, max } = {}) {
+  const value = normalizedFieldValue(field);
+  if (value === null || (!value && field.required) || (value && ((min && value < min) || (max && value > max)))) {
+    field.setAttribute('aria-invalid', 'true');
+    throw new Error(field.dataset.manual === 'date' ? 'INVALID_WORKDATE' : 'INVALID_TIME');
+  }
+  field.removeAttribute('aria-invalid');
+  field.value = value;
+  return value;
+}
+
+function bindManualFields(root) {
+  $$('[data-manual]', root).forEach((field) => {
+    field.addEventListener('input', () => field.removeAttribute('aria-invalid'));
+    field.addEventListener('change', () => {
+      try { readManualField(field); } catch { /* Leave invalid text available for editing. */ }
+    });
+  });
+}
+
+function bindDateTarget(field, load) {
+  field.addEventListener('change', load);
+  field.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      void load();
+    }
+  });
+}
+
+function renderCalendarMonthPicker(id, month) {
+  const [year, number] = month.split('-');
+  return '<div class="calendar-month-picker" id="' + id + '" data-month="' + month + '"><div class="calendar-month-parts">'
+    + '<label>' + L('年份', 'Año') + '<input data-calendar-year type="text" inputmode="numeric" autocomplete="off" maxlength="4" value="' + year + '" aria-describedby="' + id + 'Hint"></label>'
+    + '<label>' + L('月份', 'Mes') + '<input data-calendar-month type="text" inputmode="numeric" autocomplete="off" maxlength="2" value="' + number + '" aria-describedby="' + id + 'Hint"></label>'
+    + '</div><small id="' + id + 'Hint">' + L('输入年月后，按回车或移出输入区即可切换。', 'Escribe año y mes y pulsa Intro o sal de los campos.') + '</small><small data-calendar-status role="status"></small></div>';
+}
+
+function typedCalendarMonth(picker) {
+  if (!picker) return null;
+  const year = inputText($('[data-calendar-year]', picker).value);
+  const month = inputText($('[data-calendar-month]', picker).value);
+  return /^\d{4}$/.test(year) && Number(year) >= 1000 && /^\d{1,2}$/.test(month) && Number(month) >= 1 && Number(month) <= 12
+    ? year + '-' + month.padStart(2, '0') : null;
+}
+
+function appliedCalendarMonth(id) {
+  const picker = $('#' + id);
+  const month = typedCalendarMonth(picker);
+  return month && picker.dataset.loading !== 'true' && picker.dataset.month === month ? month : null;
+}
+
+function bindCalendarMonth(id, key, pastOnly = false) {
+  const picker = $('#' + id);
+  if (!picker) return;
+  const fields = $$('input', picker);
+  const status = $('[data-calendar-status]', picker);
+  const showError = (message) => {
+    status.textContent = message;
+    status.classList.toggle('calendar-month-error', Boolean(message));
+  };
+  const setFields = (month) => {
+    const [year, number] = month.split('-');
+    [fields[0].value, fields[1].value] = [year, number];
+  };
+  const actionButtons = id === 'weeklyMonthPicker'
+    ? [$('#weeklyScheduleForm button[type="submit"]')]
+    : id === 'reportMonthPicker' ? [$('#previewEmployeeReport'), $('#exportCsv')] : [];
+  const view = state.view;
+  const commit = async () => {
+    if (!picker.isConnected || picker.dataset.loading === 'true') return;
+    const month = typedCalendarMonth(picker);
+    if (!month) { showError(errorText('INVALID_MONTH')); return; }
+    if (pastOnly && month > madridDate().slice(0, 7)) {
+      showError(L('考勤只可查看本月或更早的月份。', 'Solo puedes consultar el mes actual o uno anterior.'));
+      return;
+    }
+    setFields(month);
+    showError('');
+    if (month === picker.dataset.month) return;
+    picker.dataset.loading = 'true';
+    picker.setAttribute('aria-busy', 'true');
+    fields.forEach((field) => { field.disabled = true; });
+    const disabledBefore = actionButtons.filter(Boolean).map((button) => [button, button.disabled]);
+    disabledBefore.forEach(([button]) => { button.disabled = true; });
+    status.textContent = L('正在加载所选月份…', 'Cargando el mes seleccionado…');
+    let previous;
+    let changed = false;
+    try {
+      if (portalReloadPromise) await portalReloadPromise.catch(() => {});
+      if (!state.profile || state.view !== view) return;
+      previous = state[key];
+      state[key] = month;
+      changed = true;
+      await reloadPortal();
+    } catch (error) {
+      if (changed && state[key] === month) state[key] = previous;
+      if (picker.isConnected) { setFields(picker.dataset.month); showError(errorText(error)); }
+      else if (state.profile) { renderPortal(); toast(errorText(error), true); }
+    } finally {
+      delete picker.dataset.loading;
+      picker.removeAttribute('aria-busy');
+      fields.forEach((field) => { field.disabled = false; });
+      disabledBefore.forEach(([button, disabled]) => { button.disabled = disabled; });
+    }
+  };
+  picker.addEventListener('input', () => showError(''));
+  picker.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void commit(); }
+  });
+  picker.addEventListener('focusout', (event) => {
+    if (!picker.contains(event.relatedTarget)) void commit();
+  });
 }
 
 function madridTimeValue(value, fallback) {
@@ -355,6 +512,12 @@ function madridLocalToIso(dateString, timeString) {
     guess += Date.UTC(year, month - 1, day, hour, minute) - represented;
   }
   return new Date(guess).toISOString();
+}
+
+function editedMadridTime(date, time) {
+  const iso = madridLocalToIso(date, time);
+  if (madridDate(new Date(iso)) !== date || madridTimeValue(iso) !== time) throw new Error('INVALID_LOCAL_TIME');
+  return iso;
 }
 
 function languageButton() {
@@ -764,6 +927,14 @@ function assertQueryResults(results) {
   throw new Error('DATA_LOAD_FAILED');
 }
 
+function mergeDailyRows(...groups) {
+  const rows = new Map();
+  for (const items of groups) {
+    for (const item of items || []) rows.set(item.employee_id + ':' + item.work_date, item);
+  }
+  return [...rows.values()].sort((a, b) => a.work_date.localeCompare(b.work_date));
+}
+
 async function checkSystemHealth() {
   const functionNames = ['admin-api', 'kiosk-punch', 'gps-punch'];
   const checks = await Promise.all(functionNames.map(async (name) => {
@@ -781,21 +952,30 @@ async function loadEmployeeData() {
   const today = madridDate();
   const monthStart = `${today.slice(0, 7)}-01`;
   const scheduleEnd = monthLastDate(today.slice(0, 7)) > addDays(today, 14) ? monthLastDate(today.slice(0, 7)) : addDays(today, 14);
+  const recordsMonth = currentCalendarMonth('employeeAttendanceMonth');
+  const otherMonth = recordsMonth !== today.slice(0, 7);
+  const employeeId = state.profile.user_id;
+  const recordsStart = `${recordsMonth}-01`;
+  const recordsEnd = monthLastDate(recordsMonth);
+  const scheduleQuery = (from, to) => client.from('schedules').select('*, stores(name,address,radius_m)').eq('employee_id', employeeId).gte('work_date', from).lte('work_date', to).order('work_date');
+  const attendanceQuery = (from, to) => client.from('attendance_daily').select('*').eq('employee_id', employeeId).gte('work_date', from).lte('work_date', to).order('work_date', { ascending: false });
   const now = new Date().toISOString();
   const dayStart = madridLocalToIso(today, '00:00');
   const dayEnd = madridLocalToIso(addDays(today, 1), '00:00');
-  const [stores, schedules, attendance, requests, permissions, todayEvents] = await Promise.all([
+  const [stores, schedules, attendance, requests, permissions, todayEvents, otherSchedules, otherAttendance] = await Promise.all([
     client.from('stores').select('*').eq('active', true).order('name'),
-    client.from('schedules').select('*, stores(name,address,radius_m)').eq('employee_id', state.profile.user_id).gte('work_date', monthStart).lte('work_date', scheduleEnd).order('work_date'),
-    client.from('attendance_daily').select('*').eq('employee_id', state.profile.user_id).gte('work_date', monthStart).lte('work_date', today).order('work_date', { ascending: false }),
+    scheduleQuery(monthStart, scheduleEnd),
+    attendanceQuery(monthStart, today),
     client.from('requests').select('*').eq('employee_id', state.profile.user_id).order('created_at', { ascending: false }).limit(50),
     client.from('gps_permissions').select('*, stores(name,address,latitude,longitude,radius_m)').eq('employee_id', state.profile.user_id).eq('active', true).lte('valid_from', now).gte('valid_until', now).order('valid_until'),
     client.from('attendance_events').select('employee_id,store_id,event_type,occurred_at')
       .eq('employee_id', state.profile.user_id).gte('occurred_at', dayStart).lt('occurred_at', dayEnd)
       .order('occurred_at'),
+    otherMonth ? scheduleQuery(recordsStart, recordsEnd) : null,
+    otherMonth ? attendanceQuery(recordsStart, recordsEnd) : null,
   ]);
-  assertQueryResults([stores, schedules, attendance, requests, permissions]);
-  const attendanceRows = (attendance.data || []).filter((item) => item.employee_id === state.profile.user_id);
+  assertQueryResults([stores, schedules, attendance, requests, permissions, otherSchedules, otherAttendance]);
+  const attendanceRows = mergeDailyRows(otherAttendance?.data, attendance.data).filter((item) => item.employee_id === employeeId);
   const cachedEvents = readJSON(PUNCH_CACHE_STORAGE, []).filter((item) =>
     item?.employee_id === state.profile.user_id && item?.work_date === today
   );
@@ -821,7 +1001,7 @@ async function loadEmployeeData() {
   if (todayEvents.error) console.warn('Attendance event fallback unavailable:', todayEvents.error);
   state.data = {
     stores: stores.data || [],
-    schedules: (schedules.data || []).filter((item) => item.employee_id === state.profile.user_id),
+    schedules: mergeDailyRows(otherSchedules?.data, schedules.data).filter((item) => item.employee_id === employeeId),
     attendance: attendanceRows,
     requests: (requests.data || []).filter((item) => item.employee_id === state.profile.user_id),
     permissions: (permissions.data || []).filter((item) => item.employee_id === state.profile.user_id),
@@ -829,22 +1009,22 @@ async function loadEmployeeData() {
 }
 async function loadManagerData() {
   const today = madridDate();
-  const attendanceMonth = state.attendanceMonth || today.slice(0,7);
+  const attendanceMonth = currentCalendarMonth('attendanceMonth');
   const monthStart = `${attendanceMonth}-01`;
-  const attendanceEnd = attendanceMonth === today.slice(0,7) ? today : monthLastDate(attendanceMonth);
+  const attendanceMonthEnd = monthLastDate(attendanceMonth);
+  const attendanceEnd = attendanceMonth === today.slice(0,7) ? today : attendanceMonthEnd;
   const scheduleMonth = currentScheduleMonth();
   const scheduleStart = addDays(`${scheduleMonth}-01`, -7);
   const scheduleEnd = monthLastDate(scheduleMonth);
-  const scheduleQueryStart = scheduleStart < monthStart ? scheduleStart : monthStart;
-  const scheduleQueryEnd = scheduleEnd > today ? scheduleEnd : today;
+  const scheduleQuery = (from, to) => client.from('schedules').select('*, stores(name)').gte('work_date', from).lte('work_date', to).order('work_date');
   const leaveYear = scheduleMonth.slice(0, 4);
   const dayStart = madridLocalToIso(today, '00:00');
   const dayEnd = madridLocalToIso(addDays(today, 1), '00:00');
   const photoStart = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const [stores, employees, schedules, todaySchedules, events, todayAttendance, requests, permissions, devices, attendance, audits, photoEvents, annualLeave] = await Promise.all([
+  const [stores, employees, schedules, todaySchedules, events, todayAttendance, requests, permissions, devices, attendance, audits, photoEvents, annualLeave, reportSchedules] = await Promise.all([
     client.from('stores').select('*').order('name'),
     client.from('profiles').select('*, stores(name)').eq('role', 'employee').order('full_name'),
-    client.from('schedules').select('*, stores(name)').gte('work_date', scheduleQueryStart).lte('work_date', scheduleQueryEnd).order('work_date'),
+    scheduleQuery(scheduleStart, scheduleEnd),
     client.from('schedules').select('*, stores(name)').eq('work_date', today).order('starts_at'),
     client.from('attendance_events').select('*, stores(name)').gte('occurred_at', dayStart).lt('occurred_at', dayEnd).order('occurred_at'),
     client.from('attendance_daily').select('*').eq('work_date', today).order('employee_id'),
@@ -858,15 +1038,16 @@ async function loadManagerData() {
       .order('occurred_at', { ascending: false }).limit(1500),
     client.from('schedules').select('employee_id, work_date').eq('schedule_kind', 'annual_leave').eq('published', true)
       .gte('work_date', `${leaveYear}-01-01`).lte('work_date', `${leaveYear}-12-31`).order('work_date'),
+    monthStart < scheduleStart || attendanceMonthEnd > scheduleEnd ? scheduleQuery(monthStart, attendanceMonthEnd) : null,
   ]);
-  const results = [stores, employees, schedules, todaySchedules, events, todayAttendance, requests, permissions, devices, attendance, audits, photoEvents];
+  const results = [stores, employees, schedules, todaySchedules, events, todayAttendance, requests, permissions, devices, attendance, audits, photoEvents, reportSchedules];
   assertQueryResults(results);
   const employeeById = new Map((employees.data || []).map((employee) => [employee.user_id, employee]));
   const attachEmployee = (items) => (items || []).map((item) => ({ ...item, profiles: employeeById.get(item.employee_id) || null }));
   state.data = {
     stores: stores.data || [],
     employees: employees.data || [],
-    schedules: attachEmployee(schedules.data),
+    schedules: attachEmployee(mergeDailyRows(reportSchedules?.data, schedules.data)),
     todaySchedules: attachEmployee(todaySchedules.data),
     events: attachEmployee(events.data),
     todayAttendance: attachEmployee(todayAttendance.data),
@@ -1013,8 +1194,8 @@ function scheduleTable(items, showEmployee = true, editable = false) {
 }
 
 function renderRecords() {
-  const month = madridDate().slice(0, 7);
-  return `<article class="card"><div class="section-head"><div><p class="eyebrow">OFFICIAL RECORDS</p><h2>${L('本月完整考勤', 'Registro completo del mes')}</h2><p>${L('显示本月1日至月底；没有打卡的日期也会保留。', 'Se muestran todos los días del mes, incluso los días sin fichajes.')}</p></div><span class="status ok">${escapeHTML(month)}</span></div>${attendanceTable(calendarAttendanceRows(month, state.profile.user_id), false)}</article>`;
+  const month = currentCalendarMonth('employeeAttendanceMonth');
+  return `<article class="card"><div class="section-head"><div><p class="eyebrow">OFFICIAL RECORDS</p><h2>${L('整月考勤', 'Registro completo del mes')}</h2><p>${L('显示所选月份的全部日期，包括没有打卡的日期。', 'Se muestran todos los días del mes seleccionado, incluso si no hay fichajes.')}</p></div><span class="status ok">${escapeHTML(month)}</span></div>${renderCalendarMonthPicker('employeeMonthPicker', month)}${attendanceTable(calendarAttendanceRows(month, state.profile.user_id), false)}</article>`;
 }
 
 function calendarAttendanceRows(month, selectedEmployeeId = '') {
@@ -1085,7 +1266,7 @@ function renderEmployeeRequests() {
   const today = madridDate();
   return `<div class="split"><article class="card sticky-card"><p class="eyebrow">NEW REQUEST</p><h2>${L('提交申请', 'Nueva solicitud')}</h2><p>${L('补卡、请假、GPS异常或跨店支援均在此提交。', 'Solicita corrección de fichaje, permiso, incidencia GPS o apoyo en otra tienda.')}</p><form id="requestForm" class="stack-form">
     <label>${L('类型', 'Tipo')}<select id="requestType"><option value="missed_punch">${L('补卡申请', 'Corrección de fichaje')}</option><option value="leave">${L('请假申请', 'Permiso / ausencia')}</option><option value="gps_issue">${L('GPS异常', 'Incidencia GPS')}</option><option value="cross_store">${L('跨店支援', 'Apoyo en otra tienda')}</option><option value="other">${L('其他', 'Otro')}</option></select></label>
-    <div class="form-row"><label>${L('日期', 'Fecha')}<input id="requestDate" type="date" value="${today}" required></label><label>${L('相关时间', 'Hora relacionada')}<input id="requestTime" type="time"></label></div>
+    <div class="form-row"><label>${L('日期', 'Fecha')}${manualField('date', { id: 'requestDate', value: today, required: true })}</label><label>${L('相关时间', 'Hora relacionada')}${manualField('time', { id: 'requestTime' })}</label></div>
     <label>${L('情况说明', 'Explicación')}<textarea id="requestReason" minlength="5" maxlength="1000" required></textarea></label><button class="primary-btn" type="submit">${L('提交给VIVI', 'Enviar a VIVI')}</button>
   </form></article><article class="card"><p class="eyebrow">MY REQUESTS</p><h2>${L('我的申请记录', 'Mis solicitudes')}</h2>${requestTable(state.data.requests, false)}</article></div>`;
 }
@@ -1100,27 +1281,29 @@ function statusLabel(status) { return ({ pending: L('待审批', 'Pendiente'), a
 
 function openMissedPunchRequest(workDate) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate || '') || workDate > madridDate()) return;
-  const row = calendarAttendanceRows(workDate.slice(0, 7), state.profile.user_id).find((item) => item.work_date === workDate) || {};
-  const missing = [
-    ['clock_in', L('上班', 'Entrada'), row.clock_in],
-    ['break_start', L('开始休息', 'Inicio pausa'), row.break_start],
-    ['break_end', L('结束休息', 'Fin pausa'), row.break_end],
-    ['clock_out', L('下班', 'Salida'), row.clock_out],
-  ].filter(([, , value]) => !value);
-  const choices = (missing.length ? missing : [
+  const choices = [
     ['clock_in', L('上班', 'Entrada')],
     ['break_start', L('开始休息', 'Inicio pausa')],
     ['break_end', L('结束休息', 'Fin pausa')],
     ['clock_out', L('下班', 'Salida')],
-  ]).map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
-  openEditDialog(`${L('补打卡申请', 'Solicitud de corrección')} · ${dateText(workDate)}`, `<form id="missedPunchRequestForm" class="stack-form">
-    <input id="missedPunchDate" type="hidden" value="${escapeHTML(workDate)}">
+  ].map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+  openEditDialog(L('补打卡申请', 'Solicitud de corrección'), `<form id="missedPunchRequestForm" class="stack-form">
+    <label>${L('补卡日期', 'Fecha del fichaje')}${manualField('date', { id: 'missedPunchDate', value: workDate, required: true })}</label>
     <label>${L('需要补的打卡', 'Fichaje que falta')}<select id="missedPunchType">${choices}</select></label>
-    <label>${L('实际打卡时间', 'Hora real')}<input id="missedPunchTime" type="time" required></label>
+    <label>${L('实际打卡时间', 'Hora real')}${manualField('time', { id: 'missedPunchTime', required: true })}</label>
     <label>${L('原因说明', 'Motivo')}<textarea id="missedPunchReason" minlength="5" maxlength="900" required placeholder="${L('例如：忘记打卡、手机定位失败','Ej.: olvido de fichar o fallo de ubicación')}"></textarea></label>
     <p class="save-status" id="missedPunchRequestStatus" role="status"></p>
     <button class="primary-btn" type="submit">${L('提交给管理员审批', 'Enviar para aprobación')}</button>
   </form>`);
+  const updateSuggestedPunch = () => {
+    const date = normalizeManualDate($('#missedPunchDate').value);
+    if (!date) return;
+    const record = (state.data.attendance || []).find((item) => item.employee_id === state.profile.user_id && item.work_date === date);
+    const next = ['clock_in', 'break_start', 'break_end', 'clock_out'].find((type) => !record?.[type]);
+    $('#missedPunchType').value = next || 'clock_in';
+  };
+  updateSuggestedPunch();
+  $('#missedPunchDate').addEventListener('change', updateSuggestedPunch);
   $('#missedPunchRequestForm').addEventListener('submit', submitMissedPunchRequest);
 }
 
@@ -1140,14 +1323,15 @@ async function submitMissedPunchRequest(event) {
   button.disabled = true;
   status.textContent = L('正在提交…', 'Enviando…');
   try {
-    const workDate = $('#missedPunchDate').value;
+    const workDate = readManualField($('#missedPunchDate'), { max: madridDate() });
+    const time = readManualField($('#missedPunchTime'));
     const duplicate = (state.data.requests || []).some((item) => item.request_type === 'missed_punch' && item.request_date === workDate && item.status === 'pending');
     if (duplicate) throw new Error('REQUEST_ALREADY_PENDING');
     const { error } = await client.from('requests').insert({
       employee_id: state.profile.user_id,
       request_type: 'missed_punch',
       request_date: workDate,
-      related_time: $('#missedPunchTime').value,
+      related_time: time,
       reason: `[${punchLabel}] ${$('#missedPunchReason').value.trim()}`,
     });
     if (error) throw error;
@@ -1455,12 +1639,17 @@ function selectedScheduleEmployee() {
 }
 
 function weeklyTemplateFor(employee) {
+  const month = currentScheduleMonth();
+  const monthStart = month + '-01';
+  const priorWeek = addDays(monthStart, -7);
   const employeeSchedules = state.data.schedules
     .filter((item) => item.employee_id === employee.user_id && scheduleKind(item) !== 'annual_leave')
     .sort((left, right) => left.work_date.localeCompare(right.work_date));
   const fallbackStore = employee.home_store_id || state.data.stores.find((store) => store.active !== false)?.id || '';
   return weekdayNames().map((name, weekday) => {
-    const existing = employeeSchedules.find((item) => scheduleWeekdayIndex(item.work_date) === weekday);
+    const matches = employeeSchedules.filter((item) => scheduleWeekdayIndex(item.work_date) === weekday);
+    const existing = matches.find((item) => item.work_date.startsWith(month))
+      || matches.findLast((item) => item.work_date < monthStart && item.work_date >= priorWeek);
     return {
       weekday,
       name,
@@ -1492,8 +1681,8 @@ function renderWeeklyRows(employee) {
     <label class="inline-check"><input data-weekly-off type="checkbox" ${item.dayOff ? 'checked' : ''}> <span>${L('休息', 'Libre')}</span></label>
     <label class="weekly-store"><span>${L('店铺', 'Tienda')}</span><select data-weekly-store>${storeOptions(item.storeId)}</select></label>
     <label class="weekly-preset"><span>${L('快捷班次', 'Turno predefinido')}</span><select data-weekly-preset ${item.dayOff ? 'disabled' : ''}>${renderWeeklyShiftOptions(item.start, item.end)}</select></label>
-    <label class="weekly-start"><span>${L('开始', 'Inicio')}</span><input data-weekly-start type="time" value="${item.start}" ${item.dayOff ? 'disabled' : ''} required></label>
-    <label class="weekly-end"><span>${L('结束', 'Fin')}</span><input data-weekly-end type="time" value="${item.end}" ${item.dayOff ? 'disabled' : ''} required></label>
+    <label class="weekly-start"><span>${L('开始', 'Inicio')}</span>${manualField('time', { value: item.start, required: true, disabled: item.dayOff, extra: 'data-weekly-start' })}</label>
+    <label class="weekly-end"><span>${L('结束', 'Fin')}</span>${manualField('time', { value: item.end, required: true, disabled: item.dayOff, extra: 'data-weekly-end' })}</label>
   </div>`).join('');
 }
 
@@ -1514,11 +1703,11 @@ function renderSchedule() {
     return `<button class="calendar-day ${kind}" type="button" data-edit-date="${date}" aria-label="${escapeHTML(`${date} ${label} ${store?.name || ''}`)}"><b>${i+1}</b><strong>${label}</strong><small>${escapeHTML(kind === 'work' ? store?.name || '' : '')}</small><span>${L('修改','Editar')}</span></button>`;
   }).join('');
   return `<article class="card"><div class="section-head"><div><h2>${L('整月排班','Horario mensual')}</h2><p>${L('点击日期即可临时换班、换店或安排休息。','Pulsa una fecha para cambiar el turno, la tienda o el descanso.')}</p></div><span class="status">${state.data.annualLeaveReady ? L(`年假 ${used}/30 天`,`Vacaciones ${used}/30 días`) : L('年假待核对','Vacaciones pendientes')}</span></div>
-    <div class="form-row"><label>${L('员工','Empleado')}<select id="weeklyEmployee">${employeeOptions(true,employee.user_id)}</select></label><label>${L('月份','Mes')}<input id="weeklyMonth" type="month" min="${SCHEDULE_START_MONTH}" value="${month}"></label></div>
+    <div class="form-row calendar-toolbar"><label>${L('员工','Empleado')}<select id="weeklyEmployee">${employeeOptions(true,employee.user_id)}</select></label>${renderCalendarMonthPicker('weeklyMonthPicker', month)}</div>
     <div class="month-calendar"><div class="calendar-weekdays">${weekdayNames().map(x=>`<b>${x}</b>`).join('')}</div><div class="calendar-grid">${blanks}${cells}</div></div></article>
     <details class="card compact-details"><summary>${L('按周模板生成整月','Generar el mes con una plantilla semanal')}</summary>
       <form id="weeklyScheduleForm" class="stack-form">
-        <p>${L('每天可选择快捷班次，也可直接修改开始和结束时间。','Cada día puedes elegir un turno predefinido o editar las horas de inicio y fin.')}</p>
+        <p>${L('每天可选快捷班次，也可直接输入数字，例如 0945 → 09:45。','Elige un turno predefinido o escribe la hora con números, por ejemplo 0945 → 09:45.')}</p>
         <div id="weeklyRows" class="weekly-schedule">${renderWeeklyRows(employee)}</div>
         <label>${L('备注（可选）','Nota opcional')}<input id="weeklyNotes" maxlength="500"></label>
         <p class="muted">${L('生成后会覆盖所选员工当月的工作与休息排班，已登记的年假保留。','Al generar el mes se sustituyen los turnos y descansos del empleado seleccionado, pero se conservan las vacaciones registradas.')}</p>
@@ -1536,7 +1725,8 @@ function renderGpsAdmin() {
   const canGrant = state.data.employees.some((employee) => employee.active) && state.data.stores.some((store) => store.active !== false);
   return `<div class="split"><article class="card sticky-card"><p class="eyebrow">TEMPORARY AUTHORIZATION</p><h2>${L('特殊情况跨店GPS授权', 'Autorización GPS excepcional')}</h2><p>${L('员工正常手机打卡按当天排班店铺判断，无需授权。这里仅用于电脑故障、临时跨店或其他已确认的特殊情况。', 'El fichaje móvil normal usa la tienda asignada y no necesita autorización. Esta sección es solo para averías, cambios temporales de tienda u otras excepciones confirmadas.')}</p>${canGrant ? `<form id="gpsForm" class="stack-form">
     <label>${L('员工', 'Empleado')}<select id="gpsEmployee">${employeeOptions()}</select></label><label>${L('店铺', 'Tienda')}<select id="gpsStore">${storeOptions()}</select></label>
-    <div class="form-row"><label>${L('开始日期时间', 'Desde')}<input id="gpsFrom" type="datetime-local" value="${today}T09:00" required></label><label>${L('结束日期时间', 'Hasta')}<input id="gpsUntil" type="datetime-local" value="${today}T23:00" required></label></div>
+    <div class="form-row"><label>${L('开始日期', 'Fecha de inicio')}${manualField('date', { id: 'gpsFromDate', value: today, required: true })}</label><label>${L('开始时间', 'Hora de inicio')}${manualField('time', { id: 'gpsFromTime', value: '09:00', required: true })}</label></div>
+    <div class="form-row"><label>${L('结束日期', 'Fecha de fin')}${manualField('date', { id: 'gpsUntilDate', value: today, required: true })}</label><label>${L('结束时间', 'Hora de fin')}${manualField('time', { id: 'gpsUntilTime', value: '23:00', required: true })}</label></div>
     <label>${L('允许事件', 'Eventos permitidos')}<select id="gpsEvents" multiple size="4"><option value="clock_in" selected>${L('上班', 'Entrada')}</option><option value="break_start" selected>${L('开始休息', 'Inicio pausa')}</option><option value="break_end" selected>${L('结束休息', 'Fin pausa')}</option><option value="clock_out" selected>${L('下班', 'Salida')}</option></select></label>
     <label>${L('授权原因', 'Motivo')}<textarea id="gpsReason" minlength="5" required></textarea></label><button class="primary-btn" type="submit">${L('创建临时授权', 'Crear autorización')}</button></form>` : `<div class="callout warning"><b>${L('暂时无法授权', 'No se puede autorizar')}</b><span>${L('请先创建一名在职员工并确认店铺已启用。', 'Crea primero un empleado activo y comprueba que la tienda esté habilitada.')}</span></div>`}</article>
     <article class="card"><p class="eyebrow">ACTIVE GPS</p><h2>${L('当前授权', 'Autorizaciones actuales')}</h2>${gpsPermissionTable()}</article></div>`;
@@ -1579,13 +1769,13 @@ function deviceTable() {
 }
 
 function filteredAttendance() {
-  return calendarAttendanceRows(state.attendanceMonth || madridDate().slice(0, 7), state.attendanceEmployeeId);
+  return calendarAttendanceRows(currentCalendarMonth('attendanceMonth'), state.attendanceEmployeeId);
 }
 
 function renderExport() {
-  const month = state.attendanceMonth || madridDate().slice(0,7);
+  const month = currentCalendarMonth('attendanceMonth');
   return `<article class="card"><div class="section-head"><div><h2>${L('考勤记录','Registro de jornada')}</h2><p>${L('找到日期，点击“修改”。补卡和再次修正都在记录里完成。','Busca la fecha y pulsa Editar para añadir o corregir fichajes.')}</p></div><button class="primary-btn" type="button" id="newCorrection">${L('补充记录','Añadir registro')}</button></div>
-    <form id="monthlyReportForm" class="report-controls"><label>${L('月份','Mes')}<input id="reportMonth" type="month" min="${SCHEDULE_START_MONTH}" max="${madridDate().slice(0,7)}" value="${month}" required></label><label>${L('员工','Empleado')}<select id="reportEmployee"><option value="">${L('全部员工','Todos')}</option>${employeeOptions(false,state.attendanceEmployeeId)}</select></label><div class="form-actions"><button class="secondary-btn" id="previewEmployeeReport" type="submit">${L('打印签字表','Imprimir registro')}</button><button class="ghost-btn" id="exportCsv" type="button">${L('下载CSV','Descargar CSV')}</button></div></form>
+    <form id="monthlyReportForm" class="report-controls">${renderCalendarMonthPicker('reportMonthPicker', month)}<label>${L('员工','Empleado')}<select id="reportEmployee"><option value="">${L('全部员工','Todos')}</option>${employeeOptions(false,state.attendanceEmployeeId)}</select></label><div class="form-actions"><button class="secondary-btn" id="previewEmployeeReport" type="submit">${L('打印签字表','Imprimir registro')}</button><button class="ghost-btn" id="exportCsv" type="button">${L('下载CSV','Descargar CSV')}</button></div></form>
     ${attendanceTable(filteredAttendance(),true,true)}</article>
       <details class="card compact-details"><summary>${L('打卡照片', 'Fotos de fichaje')}</summary><p>${L('只有上班和下班打卡拍照。点击“查看照片”时生成短时有效链接，照片不会下载到店铺电脑。', 'Solo se fotografían la entrada y la salida. “Ver foto” crea un enlace temporal; la foto no se descarga en el ordenador de tienda.')}</p>${eventTable(state.data.photoEvents || [])}</details>
   <details class="card compact-details"><summary>${L('修改历史', 'Historial de cambios')}</summary>${auditTable()}</details>
@@ -1621,6 +1811,7 @@ function openEditDialog(title, content) {
     if(event.shiftKey && document.activeElement === first) { event.preventDefault();last.focus(); }
     else if(!event.shiftKey && document.activeElement === last) {event.preventDefault();first.focus();}
   };
+  bindManualFields(root);
   $('#closeEditor').focus();
 }
 
@@ -1635,7 +1826,8 @@ function openCorrectionDialog(employeeId, date) {
   if (fixed && !employee) return;
   const title = fixed ? `${employee.full_name} · ${dateText(date)}` : L('补充考勤记录','Añadir registro');
   openEditDialog(title, `<form id="correctionForm" class="stack-form">
-    ${fixed ? `<input type="hidden" id="correctionEmployee" value="${employeeId}"><input type="hidden" id="correctionDate" value="${date}">` : `<div class="form-row"><label>${L('员工','Empleado')}<select id="correctionEmployee">${employeeOptions(false,state.attendanceEmployeeId)}</select></label><label>${L('日期','Fecha')}<input id="correctionDate" type="date" value="${madridDate()}" required></label></div>`}
+    ${fixed ? `<input type="hidden" id="correctionEmployee" value="${escapeHTML(employeeId)}">` : `<label>${L('员工','Empleado')}<select id="correctionEmployee">${employeeOptions(false,state.attendanceEmployeeId)}</select></label>`}
+    <label>${L('日期','Fecha')}${manualField('date', { id: 'correctionDate', value: fixed ? date : madridDate(), required: true })}</label>
     <label>${L('处理类型','Tipo')}<select id="correctionKind">
       <option value="attendance">${L('补打卡','Corrección de fichaje')}</option>
       <option value="absence">${L('缺勤','Ausencia')}</option>
@@ -1644,7 +1836,7 @@ function openCorrectionDialog(employeeId, date) {
       <option value="day_off">${L('休息','Descanso')}</option>
     </select></label>
     <p id="correctionLoadStatus" role="status"></p><button id="loadCorrection" type="button" class="ghost-btn">${L('重新载入','Recargar')}</button>
-    <div id="correctionTimeFields"><div class="form-row"><label>${L('上班','Entrada')}<input id="correctionClockIn" type="time"></label><label>${L('下班','Salida')}<input id="correctionClockOut" type="time"></label></div><div class="form-row"><label>${L('开始休息','Inicio pausa')}<input id="correctionBreakStart" type="time"></label><label>${L('结束休息','Fin pausa')}<input id="correctionBreakEnd" type="time"></label></div></div>
+    <div id="correctionTimeFields"><div class="form-row"><label>${L('上班','Entrada')}${manualField('time', { id: 'correctionClockIn' })}</label><label>${L('下班','Salida')}${manualField('time', { id: 'correctionClockOut' })}</label></div><div class="form-row"><label>${L('开始休息','Inicio pausa')}${manualField('time', { id: 'correctionBreakStart' })}</label><label>${L('结束休息','Fin pausa')}${manualField('time', { id: 'correctionBreakEnd' })}</label></div></div>
     <label>${L('修改原因','Motivo del cambio')}<textarea id="correctionReason" minlength="5" required placeholder="${L('请说明本次修改原因','Indica el motivo de este cambio')}">${correctionDefaultReason('attendance')}</textarea></label><p id="correctionSaveStatus" class="save-status" role="status"></p><button class="primary-btn" type="submit" disabled>${L('保存修改','Guardar cambios')}</button></form>`);
   $('#correctionForm').addEventListener('submit',saveCorrection);
   $('#correctionKind').addEventListener('change',toggleCorrectionFields);
@@ -1652,10 +1844,10 @@ function openCorrectionDialog(employeeId, date) {
     if($('#modalRoot').dataset.dirty === 'true' && !confirm(L('重新载入会替换当前填写内容，继续？','La recarga sustituye los datos del formulario. ¿Continuar?'))) return;
     loadCorrectionRecord();
   };
-  if(!fixed) {
-    $('#correctionEmployee').addEventListener('change',()=>loadCorrectionRecord());
-    $('#correctionDate').addEventListener('change',()=>loadCorrectionRecord());
-  }
+  if (!fixed) $('#correctionEmployee').addEventListener('change', () => loadCorrectionRecord());
+  bindDateTarget($('#correctionDate'), () => {
+    if (normalizeManualDate($('#correctionDate').value) !== $('#correctionForm').dataset.loadedDate) loadCorrectionRecord();
+  });
   loadCorrectionRecord();
 }
 
@@ -1776,6 +1968,10 @@ async function editorSave(form, statusId, body, successMessage) {
 }
 
 function bindPortal() {
+  bindManualFields(app);
+  bindCalendarMonth('weeklyMonthPicker', 'scheduleMonth');
+  bindCalendarMonth('reportMonthPicker', 'attendanceMonth', true);
+  bindCalendarMonth('employeeMonthPicker', 'employeeAttendanceMonth', true);
   $('#languageToggle')?.addEventListener('click', () => setLang(state.lang === 'zh' ? 'es' : 'zh'));
   $('#logout')?.addEventListener('click', logout);
   $('#refreshData')?.addEventListener('click', refreshPortal);
@@ -1791,7 +1987,6 @@ function bindPortal() {
   $$('[data-reset]').forEach((button) => button.addEventListener('click', () => resetEmployeeCredential(button)));
   $('#weeklyScheduleForm')?.addEventListener('submit', saveMonthlySchedule);
   $('#weeklyEmployee')?.addEventListener('change', changeWeeklyEmployee);
-  $('#weeklyMonth')?.addEventListener('change', changeScheduleMonth);
   bindWeeklyRows();
   $$('[data-edit-date]').forEach((button) => button.addEventListener('click', () => editSchedule(button)));
   $$('[data-review]').forEach((button) => button.addEventListener('click', () => reviewRequest(button)));
@@ -1812,10 +2007,6 @@ function bindPortal() {
   $$('[data-edit-attendance]').forEach(button => button.addEventListener('click', () => openCorrectionDialog(button.dataset.editAttendance,button.dataset.workDate)));
   $$('[data-void-attendance]').forEach(button => button.addEventListener('click', () => openVoidCorrectionDialog(button.dataset.voidAttendance,button.dataset.workDate)));
   $('#reportEmployee')?.addEventListener('change', event => { state.attendanceEmployeeId = event.target.value; renderPortal(); });
-  $('#reportMonth')?.addEventListener('change', async event => {
-    state.attendanceMonth = event.target.value;
-    try { await reloadPortal(); } catch(error) { toast(errorText(error),true); }
-  });
   $('#checkAdminConnection')?.addEventListener('click', checkAdminConnection);
 }
 
@@ -1827,6 +2018,7 @@ async function logout() {
   state.data = {};
   state.health = null;
   state.busy = false;
+  state.employeeAttendanceMonth = null;
   renderAuth();
 }
 
@@ -1873,11 +2065,13 @@ async function submitRequest(event) {
   if (button.disabled) return;
   button.disabled = true;
   try {
+    const requestDate = readManualField($('#requestDate'));
+    const requestTime = readManualField($('#requestTime'));
     const { error } = await client.from('requests').insert({
       employee_id: state.profile.user_id,
       request_type: $('#requestType').value,
-      request_date: $('#requestDate').value,
-      related_time: $('#requestTime').value || null,
+      request_date: requestDate,
+      related_time: requestTime || null,
       reason: $('#requestReason').value.trim(),
     });
     if (error) throw error;
@@ -2010,6 +2204,22 @@ async function resetEmployeeCredential(button) {
   finally { button.disabled = false; }
 }
 
+function bindShiftPreset(preset, start, end) {
+  preset.addEventListener('change', () => {
+    const selected = WEEKLY_SHIFT_PRESETS.find(([from, to]) => `${from}-${to}` === preset.value);
+    if (selected) {
+      [start.value, end.value] = selected;
+      start.removeAttribute('aria-invalid');
+      end.removeAttribute('aria-invalid');
+    }
+  });
+  const syncPreset = () => { preset.value = weeklyShiftPresetValue(normalizeManualTime(start.value), normalizeManualTime(end.value)); };
+  for (const time of [start, end]) {
+    time.addEventListener('input', syncPreset);
+    time.addEventListener('change', syncPreset);
+  }
+}
+
 function bindWeeklyRows() {
   $$('.weekly-row').forEach((row) => {
     const checkbox = $('[data-weekly-off]', row);
@@ -2019,15 +2229,7 @@ function bindWeeklyRows() {
     checkbox.addEventListener('change', () => {
       preset.disabled = start.disabled = end.disabled = checkbox.checked;
     });
-    preset.addEventListener('change', () => {
-      const selected = WEEKLY_SHIFT_PRESETS.find(([from, to]) => `${from}-${to}` === preset.value);
-      if (selected) [start.value, end.value] = selected;
-    });
-    const syncPreset = () => { preset.value = weeklyShiftPresetValue(start.value, end.value); };
-    for (const time of [start, end]) {
-      time.addEventListener('input', syncPreset);
-      time.addEventListener('change', syncPreset);
-    }
+    bindShiftPreset(preset, start, end);
   });
 }
 
@@ -2036,55 +2238,114 @@ function changeWeeklyEmployee(event) {
   renderPortal();
 }
 
-async function changeScheduleMonth(event) {
-  const month = event.target.value;
-  if (!/^\d{4}-\d{2}$/.test(month) || month < SCHEDULE_START_MONTH) {
-    event.target.value = currentScheduleMonth();
-    toast(errorText('INVALID_MONTH'), true);
-    return;
-  }
-  state.scheduleMonth = month;
-  event.target.disabled = true;
-  try { await reloadPortal(); }
-  catch (error) { toast(errorText(error), true); }
-  finally { event.target.disabled = false; }
-}
-
 function toggleSingleScheduleTimes(event) {
   const nonWorkDay = event.target.value !== 'work';
+  $('#singleSchedulePreset').disabled = nonWorkDay;
   $('#singleScheduleStart').disabled = nonWorkDay;
   $('#singleScheduleEnd').disabled = nonWorkDay;
+}
+
+function populateSingleSchedule(date, item, employee) {
+  const start = madridTimeValue(item?.starts_at, '10:00');
+  const end = madridTimeValue(item?.ends_at, '17:00');
+  const kind = item && ['day_off', 'annual_leave'].includes(scheduleKind(item)) ? scheduleKind(item) : 'work';
+  const kindField = $('#singleScheduleKind');
+  kindField.value = kind;
+  const store = $('#singleScheduleStore');
+  store.value = item?.store_id || employee.home_store_id || store.options[0]?.value || '';
+  if (!store.value && store.options.length) store.selectedIndex = 0;
+  for (const [id, value] of [['singleScheduleStart', start], ['singleScheduleEnd', end]]) {
+    const field = $('#' + id);
+    field.value = value;
+    field.removeAttribute('aria-invalid');
+  }
+  $('#singleSchedulePreset').value = weeklyShiftPresetValue(start, end);
+  $('#singleScheduleNotes').value = item?.notes || '';
+  $('#editorTitle').textContent = employee.full_name + ' · ' + dateText(date);
+  $('#singleScheduleForm').dataset.loadedDate = date;
+  toggleSingleScheduleTimes({ target: kindField });
 }
 
 function editSchedule(button) {
   const employee = selectedScheduleEmployee();
   const date = button.dataset.editDate;
-  if (!employee || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return;
+  if (!employee || !normalizeManualDate(date)) return;
   const item = state.data.schedules.find(x => x.employee_id === employee.user_id && x.work_date === date);
   openEditDialog(`${employee.full_name} · ${dateText(date)}`, `<form id="singleScheduleForm" class="stack-form">
-    <input id="singleScheduleEmployee" type="hidden" value="${employee.user_id}"><input id="singleScheduleDate" type="hidden" value="${date}">
-    <label>${L('当天安排','Tipo de día')}<select id="singleScheduleKind">${[['work',L('工作','Trabajo')],['day_off',L('休息','Descanso')],['annual_leave',L('年假','Vacaciones')]].map(([value,label])=>`<option value="${value}" ${value === (item ? scheduleKind(item) : 'work') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <input id="singleScheduleEmployee" type="hidden" value="${escapeHTML(employee.user_id)}">
+    <label>${L('日期', 'Fecha')}${manualField('date', { id: 'singleScheduleDate', value: date, required: true })}</label>
+    <label>${L('当天安排','Tipo de día')}<select id="singleScheduleKind">${[['work',L('工作','Trabajo')],['day_off',L('休息','Descanso')],['annual_leave',L('年假','Vacaciones')]].map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
     <label>${L('店铺','Tienda')}<select id="singleScheduleStore">${storeOptions(item?.store_id || employee.home_store_id)}</select></label>
-    <div class="form-row"><label>${L('上班','Entrada')}<input id="singleScheduleStart" type="time" value="${madridTimeValue(item?.starts_at,'10:00')}" required></label><label>${L('下班','Salida')}<input id="singleScheduleEnd" type="time" value="${madridTimeValue(item?.ends_at,'17:00')}" required></label></div>
-    <label>${L('备注（可选）','Nota opcional')}<input id="singleScheduleNotes" maxlength="500" value="${escapeHTML(item?.notes || '')}"></label>
+    <label>${L('快捷班次', 'Turno predefinido')}<select id="singleSchedulePreset">${renderWeeklyShiftOptions('', '')}</select></label>
+    <div class="form-row"><label>${L('上班','Entrada')}${manualField('time', { id: 'singleScheduleStart', required: true })}</label><label>${L('下班','Salida')}${manualField('time', { id: 'singleScheduleEnd', required: true })}</label></div>
+    <small class="muted">${L('可直接输入数字，例如 0945 → 09:45。','También puedes escribir solo números, por ejemplo 0945 → 09:45.')}</small>
+    <label>${L('备注（可选）','Nota opcional')}<input id="singleScheduleNotes" maxlength="500"></label>
     <p class="save-status" role="status" id="scheduleSaveStatus"></p><button class="primary-btn" type="submit">${L('保存这一天','Guardar este día')}</button></form>`);
-  $('#singleScheduleForm').addEventListener('submit',saveSingleSchedule);
-  $('#singleScheduleKind').addEventListener('change',toggleSingleScheduleTimes);
-  toggleSingleScheduleTimes({target:$('#singleScheduleKind')});
+  const form = $('#singleScheduleForm');
+  const dateField = $('#singleScheduleDate');
+  form.addEventListener('submit', saveSingleSchedule);
+  $('#singleScheduleKind').addEventListener('change', toggleSingleScheduleTimes);
+  bindShiftPreset($('#singleSchedulePreset'), $('#singleScheduleStart'), $('#singleScheduleEnd'));
+  populateSingleSchedule(date, item, employee);
+  bindDateTarget(dateField, async () => {
+    const status = $('#scheduleSaveStatus');
+    const submit = $('button[type="submit"]', form);
+    const editable = ['#singleScheduleKind', '#singleScheduleStore', '#singleScheduleNotes'].map((selector) => $(selector));
+    const times = ['#singleSchedulePreset', '#singleScheduleStart', '#singleScheduleEnd'].map((selector) => $(selector));
+    const ready = () => {
+      editable.forEach((field) => { field.disabled = false; });
+      toggleSingleScheduleTimes({ target: editable[0] });
+      submit.disabled = false;
+    };
+    const sequence = Number(form.dataset.dateRequest || 0) + 1;
+    form.dataset.dateRequest = String(sequence);
+    try {
+      const target = readManualField(dateField);
+      if (target === form.dataset.loadedDate) {
+        ready();
+        status.textContent = '';
+        return;
+      }
+      [...editable, ...times, submit].forEach((field) => { field.disabled = true; });
+      status.textContent = L('正在加载这一天的排班…', 'Cargando el turno de ese día…');
+      const result = await client.from('schedules').select('*').eq('employee_id', employee.user_id).eq('work_date', target)
+        .abortSignal(AbortSignal.timeout(8000)).maybeSingle();
+      if (!form.isConnected || form.dataset.dateRequest !== String(sequence) || normalizeManualDate(dateField.value) !== target) return;
+      if (result.error) throw result.error;
+      populateSingleSchedule(target, result.data, employee);
+      status.textContent = result.data ? '' : L('这一天还未排班。', 'No hay turno para ese día.');
+      ready();
+    } catch (error) {
+      if (!form.isConnected || form.dataset.dateRequest !== String(sequence)) return;
+      // Permit retrying the date via Enter after a failed lookup.
+      submit.disabled = true;
+      status.textContent = errorText(error);
+    }
+  });
 }
 
 async function saveMonthlySchedule(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
-  const month = $('#weeklyMonth').value;
-  if (!/^\d{4}-\d{2}$/.test(month) || month < SCHEDULE_START_MONTH) { toast(errorText('INVALID_MONTH'), true); return; }
-  const pattern = $$('.weekly-row').map((row) => ({
-    dayOff: $('[data-weekly-off]', row).checked,
-    storeId: $('[data-weekly-store]', row).value,
-    start: $('[data-weekly-start]', row).value,
-    end: $('[data-weekly-end]', row).value,
-  }));
+  const month = appliedCalendarMonth('weeklyMonthPicker');
+  if (!month) { toast(L('请先切换到要生成排班的月份。', 'Cambia primero al mes para el que quieres generar el horario.'), true); return; }
+  if (month < SCHEDULE_START_MONTH) {
+    toast(L('只能从 2026 年 9 月起生成排班；该日期以前的月份仍可查看。', 'Puedes generar horarios desde septiembre de 2026; los meses anteriores se pueden consultar.'), true);
+    return;
+  }
+  let pattern;
+  try {
+    pattern = $$('.weekly-row').map((row) => {
+      const dayOff = $('[data-weekly-off]', row).checked;
+      return {
+        dayOff,
+        storeId: $('[data-weekly-store]', row).value,
+        start: dayOff ? (normalizeManualTime($('[data-weekly-start]', row).value) || '10:00') : readManualField($('[data-weekly-start]', row)),
+        end: dayOff ? (normalizeManualTime($('[data-weekly-end]', row).value) || '17:00') : readManualField($('[data-weekly-end]', row)),
+      };
+    });
+  } catch (error) { toast(errorText(error), true); return; }
   if (pattern.length !== 7 || pattern.every((item) => item.dayOff) || pattern.some((item) => !item.storeId || (!item.dayOff && (!item.start || !item.end || item.end <= item.start)))) {
     toast(errorText('INVALID_WEEK_PATTERN'), true);
     return;
@@ -2108,14 +2369,26 @@ async function saveMonthlySchedule(event) {
 async function saveSingleSchedule(event) {
   event.preventDefault();
   const form = event.currentTarget;
+  if ($('button[type="submit"]', form).disabled) return;
   const kind = $('#singleScheduleKind').value;
-  const date = $('#singleScheduleDate').value;
-  const start = $('#singleScheduleStart').value, end = $('#singleScheduleEnd').value;
-  if(kind === 'work' && (!start || !end || end <= start)) { $('#scheduleSaveStatus').textContent=errorText('INVALID_SCHEDULE_TIME');return; }
+  let date, startsAt = null, endsAt = null;
+  try {
+    date = readManualField($('#singleScheduleDate'));
+    if (form.dataset.loadedDate !== date) {
+      $('#scheduleSaveStatus').textContent = L('请先载入该日期的排班。', 'Carga primero el turno de esa fecha.');
+      return;
+    }
+    if (kind === 'work') {
+      const start = readManualField($('#singleScheduleStart'));
+      const end = readManualField($('#singleScheduleEnd'));
+      if (end <= start) throw new Error('INVALID_SCHEDULE_TIME');
+      startsAt = editedMadridTime(date, start);
+      endsAt = editedMadridTime(date, end);
+    }
+  } catch (error) { $('#scheduleSaveStatus').textContent = errorText(error); return; }
   await editorSave(form,'#scheduleSaveStatus',{
     action:'upsert_schedule',employeeId:$('#singleScheduleEmployee').value,storeId:$('#singleScheduleStore').value,workDate:date,
-    scheduleKind:kind,dayOff:kind !== 'work',startsAt:kind === 'work' ? madridLocalToIso(date,start) : null,
-    endsAt:kind === 'work' ? madridLocalToIso(date,end) : null,notes:$('#singleScheduleNotes').value,
+    scheduleKind:kind,dayOff:kind !== 'work',startsAt,endsAt,notes:$('#singleScheduleNotes').value,
   },L('当天排班已保存','Horario del día guardado'));
 }
 
@@ -2142,15 +2415,18 @@ async function grantGps(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
-  const from = $('#gpsFrom').value;
-  const until = $('#gpsUntil').value;
+  let validFrom, validUntil;
+  try {
+    validFrom = editedMadridTime(readManualField($('#gpsFromDate')), readManualField($('#gpsFromTime')));
+    validUntil = editedMadridTime(readManualField($('#gpsUntilDate')), readManualField($('#gpsUntilTime')));
+    if (validUntil <= validFrom) throw new Error('INVALID_TIME_RANGE');
+  } catch (error) { toast(errorText(error), true); return; }
   const allowedEvents = [...$('#gpsEvents').selectedOptions].map((option) => option.value);
-  if (!from || !until || until <= from) { toast(errorText('INVALID_TIME_RANGE'), true); return; }
   if (!allowedEvents.length) { toast(errorText('NO_ALLOWED_EVENTS'), true); return; }
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await adminAction({ action: 'grant_gps', employeeId: $('#gpsEmployee').value, storeId: $('#gpsStore').value, validFrom: madridLocalToIso(from.slice(0,10), from.slice(11)), validUntil: madridLocalToIso(until.slice(0,10), until.slice(11)), allowedEvents, reason: $('#gpsReason').value });
+    await adminAction({ action: 'grant_gps', employeeId: $('#gpsEmployee').value, storeId: $('#gpsStore').value, validFrom, validUntil, allowedEvents, reason: $('#gpsReason').value });
     await finishMutation(L('GPS临时授权已创建', 'Autorización GPS creada'));
   } catch (error) { toast(errorText(error), true); }
   finally { button.disabled = false; }
@@ -2225,22 +2501,29 @@ async function loadCorrectionRecord() {
   const form = $('#correctionForm');
   if (!form) return;
   const employeeId = $('#correctionEmployee').value;
-  const workDate = $('#correctionDate').value;
-  if (!employeeId || !workDate) return;
   const sequence = ++correctionLoadSequence;
   const status = $('#correctionLoadStatus');
   const submit = form.querySelector('button[type="submit"]');
-  const fields = ['correctionClockIn', 'correctionBreakStart', 'correctionBreakEnd', 'correctionClockOut'];
+  const dateField = $('#correctionDate');
   submit.disabled = true;
+  delete form.dataset.loadedDate;
+  delete form.dataset.loadedEmployee;
+  delete form.dataset.loadedStore;
+  let workDate;
+  try { workDate = readManualField(dateField); }
+  catch (error) { status.textContent = errorText(error); return; }
+  if (!employeeId) return;
+  const fields = ['correctionClockIn', 'correctionBreakStart', 'correctionBreakEnd', 'correctionClockOut'];
   fields.forEach((id) => { $('#' + id).value = ''; $('#' + id).disabled = true; });
   $('#correctionReason').value = '';
   status.textContent = L('正在载入最新记录…', 'Cargando registro actual…');
   try {
-    const result = await client.from('attendance_daily').select('*').eq('employee_id', employeeId).eq('work_date', workDate).abortSignal(AbortSignal.timeout(8000)).maybeSingle();
-    if (sequence !== correctionLoadSequence || !form.isConnected) return;
-    if (result.error) throw result.error;
+    const query = (table, columns) => client.from(table).select(columns).eq('employee_id', employeeId).eq('work_date', workDate).abortSignal(AbortSignal.timeout(8000)).maybeSingle();
+    const [result, scheduleResult] = await Promise.all([query('attendance_daily', '*'), query('schedules', 'store_id, schedule_kind, is_day_off, notes')]);
+    if (sequence !== correctionLoadSequence || !form.isConnected || normalizeManualDate(dateField.value) !== workDate) return;
+    if (result.error || scheduleResult.error) throw result.error || scheduleResult.error;
     const record = result.data;
-    const schedule = (state.data.schedules || []).find((item) => item.employee_id === employeeId && item.work_date === workDate);
+    const schedule = scheduleResult.data;
     const existingKind = isSickLeaveRecord(record)
       ? 'sick_leave'
       : record?.correction_kind === 'absence'
@@ -2257,6 +2540,9 @@ async function loadCorrectionRecord() {
     });
     $('#correctionReason').value = visibleCorrectionReason(record) || schedule?.notes || correctionDefaultReason(existingKind);
     $('#correctionReason').dataset.autoReason = $('#correctionReason').value;
+    form.dataset.loadedDate = workDate;
+    form.dataset.loadedEmployee = employeeId;
+    form.dataset.loadedStore = schedule?.store_id || '';
     status.textContent = record
       ? L('已载入当前生效记录，可再次修改并填写本次原因。', 'Registro vigente cargado. Puedes corregirlo de nuevo indicando el motivo.')
       : L('当天暂无记录，可填写补卡时间。', 'No hay registro para este día. Puedes añadirlo.');
@@ -2264,7 +2550,7 @@ async function loadCorrectionRecord() {
     submit.disabled = false;
   } catch (error) {
     if (sequence !== correctionLoadSequence || !form.isConnected) return;
-    status.textContent = L('载入失败，请点击“载入当天最新记录”重试。', 'Error al cargar. Pulsa «Cargar registro actual» para reintentar.');
+    status.textContent = L('载入失败，请点击「重新载入」重试。', 'Error al cargar. Pulsa «Recargar» para reintentar.');
     toast(errorText(error), true);
   }
 }
@@ -2290,25 +2576,28 @@ async function saveCorrection(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
-  const date = $('#correctionDate').value;
   const correctionKind = $('#correctionKind').value;
   const employeeId = $('#correctionEmployee').value;
   const reason = $('#correctionReason').value.trim() || correctionDefaultReason(correctionKind);
-  const iso = (selector) => $(selector).value ? madridLocalToIso(date, $(selector).value) : null;
-  if (correctionKind === 'attendance' && !$('#correctionClockIn').value && !$('#correctionClockOut').value && !$('#correctionBreakStart').value && !$('#correctionBreakEnd').value) {
-    toast(L('请至少填写一个修正时间', 'Indica al menos una hora corregida'), true); return;
-  }
-  const suppliedTimes = correctionKind === 'attendance'
-    ? [$('#correctionClockIn').value, $('#correctionBreakStart').value, $('#correctionBreakEnd').value, $('#correctionClockOut').value].filter(Boolean)
-    : [];
-  if (suppliedTimes.some((value, index) => index > 0 && value <= suppliedTimes[index - 1])) {
-    toast(errorText('INVALID_TIME_RANGE'), true); return;
-  }
   if (button.disabled) return;
+  let date, clockIn = null, breakStart = null, breakEnd = null, clockOut = null;
+  try {
+    date = readManualField($('#correctionDate'));
+    if (form.dataset.loadedDate !== date || form.dataset.loadedEmployee !== employeeId) {
+      $('#correctionSaveStatus').textContent = L('请先载入该员工当天的记录。', 'Carga primero el registro de esa fecha para el empleado.');
+      return;
+    }
+    if (correctionKind === 'attendance') {
+      const times = ['#correctionClockIn', '#correctionBreakStart', '#correctionBreakEnd', '#correctionClockOut'].map((selector) => readManualField($(selector)));
+      const supplied = times.filter(Boolean);
+      if (!supplied.length) throw new Error('INVALID_CORRECTION');
+      if (supplied.some((time, index) => index > 0 && time <= supplied[index - 1])) throw new Error('INVALID_TIME_RANGE');
+      [clockIn, breakStart, breakEnd, clockOut] = times.map((time) => time ? editedMadridTime(date, time) : null);
+    }
+  } catch (error) { $('#correctionSaveStatus').textContent = errorText(error); return; }
   if (['annual_leave', 'day_off'].includes(correctionKind)) {
     const employee = (state.data.employees || []).find((item) => item.user_id === employeeId);
-    const schedule = (state.data.schedules || []).find((item) => item.employee_id === employeeId && item.work_date === date);
-    const storeId = schedule?.store_id || employee?.home_store_id || state.data.stores?.find((item) => item.active !== false)?.id;
+    const storeId = form.dataset.loadedStore || employee?.home_store_id || state.data.stores?.find((item) => item.active !== false)?.id;
     if (!storeId) { toast(L('请先为员工设置所属店铺', 'Asigna primero una tienda al empleado'), true); return; }
     await editorSave(form,'#correctionSaveStatus',{
       action:'upsert_schedule', employeeId, storeId, workDate:date,
@@ -2319,16 +2608,15 @@ async function saveCorrection(event) {
   const backendCorrectionKind = correctionKind === 'sick_leave' ? 'absence' : correctionKind;
   await editorSave(form,'#correctionSaveStatus',{
     action:'correct_attendance',correctionKind:backendCorrectionKind,employeeId,workDate:date,
-    clockIn:backendCorrectionKind === 'absence' ? null : iso('#correctionClockIn'),
-    breakStart:backendCorrectionKind === 'absence' ? null : iso('#correctionBreakStart'),
-    breakEnd:backendCorrectionKind === 'absence' ? null : iso('#correctionBreakEnd'),
-    clockOut:backendCorrectionKind === 'absence' ? null : iso('#correctionClockOut'),
+    clockIn, breakStart, breakEnd, clockOut,
     reason:correctionKind === 'sick_leave' ? `${SICK_LEAVE_MARKER} ${reason}` : reason,
   },L('考勤修改已保存','Corrección guardada'));
 }
 
 function csvCell(value) { return `"${String(value ?? '').replaceAll('"', '""')}"`; }
 function exportCsv() {
+  const month = appliedCalendarMonth('reportMonthPicker');
+  if (!month) { toast(L('请先切换到要下载的月份。', 'Cambia primero al mes que quieres descargar.'), true); return; }
   const header = ['employee_no', 'employee', 'date', 'store', 'clock_in_effective', 'scheduled_start', 'counted_start', 'break_start', 'break_end', 'clock_out', 'effective_work', 'break_duration', 'record_kind', 'corrected', 'correction_reason'];
   const rows = filteredAttendance().map((item) => {
     const schedule = attendanceSchedule(item);
@@ -2337,7 +2625,7 @@ function exportCsv() {
   });
   const csv = '\uFEFF' + [header, ...rows].map((row) => row.map(csvCell).join(';')).join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  const link = document.createElement('a'); link.href = url; link.download = `HOLA_SEVILLA_attendance_${state.attendanceMonth || madridDate().slice(0,7)}.csv`; link.click();
+  const link = document.createElement('a'); link.href = url; link.download = `HOLA_SEVILLA_attendance_${month}.csv`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -2476,9 +2764,10 @@ function monthlyReportHtml(employee, month, reportEnd, schedules, attendance) {
 
 async function generateMonthlyReports(event, allEmployees) {
   event.preventDefault();
-  const month = $('#reportMonth')?.value;
+  const month = appliedCalendarMonth('reportMonthPicker');
   const selectedEmployeeId = $('#reportEmployee')?.value;
-  if (!/^\d{4}-\d{2}$/.test(month || '') || (!allEmployees && !selectedEmployeeId)) return;
+  if (!month) { toast(L('请先切换到要打印的月份。', 'Cambia primero al mes que quieres imprimir.'), true); return; }
+  if (!allEmployees && !selectedEmployeeId) return;
   const buttons = [$('#previewEmployeeReport'), $('#previewAllReports')].filter(Boolean);
   buttons.forEach((button) => { button.disabled = true; });
   try {
@@ -2552,7 +2841,7 @@ async function initialize() {
     setTimeout(() => toast(L('登录状态已失效，请重新登录', 'La sesión ha caducado. Inicia sesión de nuevo.'), true), 0);
   }
   client.auth.onAuthStateChange((event) => {
-    if (event === 'SIGNED_OUT') { state.session = null; state.profile = null; state.data = {}; state.health = null; state.busy = false; }
+    if (event === 'SIGNED_OUT') { state.session = null; state.profile = null; state.data = {}; state.health = null; state.busy = false; state.employeeAttendanceMonth = null; }
   });
 }
 

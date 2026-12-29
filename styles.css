@@ -53,6 +53,8 @@ label { display: grid; gap: 7px; color: var(--ink); font-size: 13px; font-weight
 input, select, textarea { width: 100%; min-height: 46px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: rgba(255,255,255,.92); outline: 0; transition: border-color .15s, box-shadow .15s; }
 textarea { min-height: 96px; resize: vertical; }
 input:focus, select:focus, textarea:focus { border-color: var(--green-2); box-shadow: 0 0 0 3px rgba(35,102,83,.12); }
+input[aria-invalid="true"] { border-color: var(--red); }
+input[data-manual], .calendar-month-parts input { font-variant-numeric: tabular-nums; }
 .form-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
 .form-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .primary-btn, .secondary-btn, .danger-btn, .ghost-btn { min-height: 46px; padding: 11px 18px; border-radius: 12px; font-weight: 800; border: 1px solid transparent; }
@@ -138,7 +140,7 @@ tr:last-child td { border-bottom: 0; }
 .weekly-row { display: grid; grid-template-columns: minmax(72px, auto) minmax(76px, auto) minmax(130px, 1fr) minmax(158px, .85fr) minmax(110px, .55fr) minmax(110px, .55fr); grid-template-areas: "day off store preset start end"; gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: #fafbf8; }
 .weekly-row label { min-width: 0; gap: 5px; }
 .weekly-row label > span { color: var(--muted); font-size: 12px; }
-.weekly-row input[type="time"], .weekly-row select { min-width: 0; min-height: 42px; padding-inline: 9px; }
+.weekly-row input[data-manual="time"], .weekly-row select { min-width: 0; min-height: 42px; padding-inline: 9px; }
 .weekly-day-name { grid-area: day; align-self: center; color: var(--green); }
 .weekly-row .inline-check { grid-area: off; }
 .weekly-store { grid-area: store; }
@@ -307,6 +309,12 @@ tr:last-child td { border-bottom: 0; }
 .compact-details > summary { cursor: pointer; font-weight: 700; font-size: 17px; padding: 4px 0; }
 .compact-details[open] > summary { margin-bottom: 18px; }
 .month-calendar { margin-top: 24px; }
+.calendar-toolbar { align-items: start; }
+.calendar-month-picker { min-width: 0; max-width: 24rem; }
+.calendar-month-parts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.calendar-month-picker small { display: block; margin-top: 6px; color: var(--muted); line-height: 1.4; }
+.calendar-month-picker small:empty { display: none; }
+.calendar-month-picker .calendar-month-error { color: var(--red); }
 .calendar-weekdays,.calendar-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 8px; }
 .calendar-weekdays { margin-bottom: 8px; text-align: center; color: var(--muted); font-size: 13px; }
 .calendar-day { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 7px; min-width: 0; min-height: 126px; border: 1px solid #dce5df; border-radius: 12px; padding: 12px; background: white; color: var(--ink); cursor: pointer; }
