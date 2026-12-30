@@ -325,7 +325,15 @@ tr:last-child td { border-bottom: 0; }
 .calendar-day > span { margin-top: auto; font-size: 11px; color: #256148; }
 .calendar-day.day_off { background: #f0f3ef; }
 .calendar-day.annual_leave { background: #fff3d8; border-color: #e4c880; }
+.calendar-day.sick_leave { background: #f0ebfb; border-color: #ccbde5; }
+.calendar-day.absence { background: #fff0ec; border-color: #e8bbb0; }
+.calendar-day > .calendar-pending { color: #745013; font-weight: 700; }
 .calendar-day.empty { background: #fafbf9; border-style: dashed; }
+[data-staff-request] [hidden] { display: none !important; }
+.request-reason { white-space: normal; overflow-wrap: anywhere; min-width: 10rem; }
+.roster-quick { display: grid; gap: 8px; margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #f5f8f4; }
+.roster-quick small { color: var(--muted); line-height: 1.4; }
+.roster-template[hidden] { display: none; }
 .edit-dialog .modal-head { margin-bottom: 20px; }
 .save-status { color: #843424; white-space: normal; overflow-wrap: anywhere; }
 .save-status:empty { display:none; }

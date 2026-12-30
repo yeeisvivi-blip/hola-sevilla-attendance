@@ -1,6 +1,6 @@
-const CACHE_NAME = 'hola-sevilla-production-manual-calendar-v1';
+const CACHE_NAME = 'hola-sevilla-production-automatic-requests-v1';
 const BASE = new URL('./', self.location.href);
-const SHELL = ['', 'index.html', 'styles.css?v=20261230-manual-calendar1', 'app.js?v=20261230-manual-calendar1', 'config.js?v=20261230-manual-calendar1', 'manifest.webmanifest', 'icon.svg']
+const SHELL = ['', 'index.html', 'styles.css?v=20261230-automatic-requests1', 'app.js?v=20261230-automatic-requests1', 'config.js?v=20261230-automatic-requests1', 'manifest.webmanifest', 'icon.svg']
   .map((path) => new URL(path, BASE).href);
 
 self.addEventListener('install', (event) => {
